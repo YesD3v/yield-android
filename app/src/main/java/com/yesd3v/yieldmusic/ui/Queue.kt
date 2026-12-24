@@ -38,10 +38,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -109,11 +107,10 @@ fun QueueView(low: Dp) {
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-                drawContent()
-                val h = size.height
-                val b = (h - low.toPx() + 6.dp.toPx()) / h
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, (14.dp.toPx() / h) to Color.Black, (b - 0.09f) to Color.Black, b to Color.Transparent), blendMode = BlendMode.DstIn)
+            LazyColumn(Modifier.fillMaxSize().drawWithContent {
+                val end = size.height - (low - 6.dp).toPx()
+                val from = end - 0.09f * size.height
+                softEnds(14.dp.toPx(), Brush.verticalGradient(listOf(Color.Transparent, Color.Black), 0f, 14.dp.toPx()), from, end, Brush.verticalGradient(listOf(Color.Black, Color.Transparent), from, end))
             }, list, PaddingValues(top = 8.dp, bottom = low + 26.dp), overscrollEffect = rubber) {
                 if (played.isNotEmpty()) {
                     item(key = "past") { Label(t("Recently played")) }

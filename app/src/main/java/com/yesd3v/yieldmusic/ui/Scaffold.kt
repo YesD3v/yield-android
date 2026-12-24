@@ -34,11 +34,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -48,12 +51,36 @@ import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
 import com.yesd3v.yieldmusic.play.Play
+import kotlin.math.ceil
+import kotlin.math.floor
 
 @Composable fun topInset() = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 @Composable fun bottomInset() = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
 /** How much room the bar at the bottom takes. */
 @Composable fun barRoom(): Dp = bottomInset() + TABS + (if (Play.current != null) MINI else 0.dp) + 18.dp
+
+private val Aside = Paint()
+
+/**
+ * What's in it goes out softly at both ends: over the strip that ends at `top`, and over the one between `low` and `end` (there's nothing after
+ * that). Only these strips are drawn aside for it: doing that with all of it takes a picture as large as the screen.
+ */
+fun ContentDrawScope.softEnds(top: Float, head: Brush, low: Float = size.height, end: Float = size.height, foot: Brush? = null) {
+    val a = ceil(top).coerceIn(0f, size.height)
+    val b = floor(low).coerceIn(a, size.height)
+    fun strip(from: Float, to: Float, brush: Brush) {
+        if (to > from) clipRect(0f, from, size.width, to) {
+            drawContext.canvas.saveLayer(Rect(0f, from, size.width, to), Aside)
+            this@softEnds.drawContent()
+            drawRect(brush, Offset(0f, from), Size(size.width, to - from), blendMode = BlendMode.DstIn)
+            drawContext.canvas.restore()
+        }
+    }
+    if (b > a) clipRect(0f, a, size.width, b) { this@softEnds.drawContent() }
+    strip(0f, a, head)
+    if (foot != null) strip(b, ceil(end).coerceIn(b, size.height), foot)
+}
 
 /**
  * A page that scrolls: it goes along with the finger past its ends, has its own scrollbar, and fades out under the status bar. `top` is
@@ -67,11 +94,10 @@ fun Page(state: LazyListState = rememberLazyListState(), start: Dp = topInset() 
     if (again) LaunchedEffect(Yield.upAgain) { if (Yield.upAgain > 0) state.animateScrollToItem(0) }
     val behind = rememberBehind(LocalGround.current)
     Box(Modifier.fillMaxSize()) {
-        LazyColumn((if (over != null) Modifier.behind(behind) else Modifier).then(if (fade) Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-            drawContent()
-            val h = inset.toPx()
-            drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Black.copy(alpha = 0.25f), 1f to Color.Black, startY = 0f, endY = h + 14.dp.toPx()), size = Size(size.width, h + 14.dp.toPx()), blendMode = BlendMode.DstIn)
-        } else Modifier.fillMaxSize()), state, PaddingValues(top = start, bottom = end), overscrollEffect = rubber, content = content)
+        LazyColumn((if (over != null) Modifier.behind(behind) else Modifier).fillMaxSize().then(if (fade) Modifier.drawWithContent {
+            val h = ceil((inset + 14.dp).toPx())
+            softEnds(h, Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Black.copy(alpha = 0.25f), 1f to Color.Black, startY = 0f, endY = h))
+        } else Modifier), state, PaddingValues(top = start, bottom = end), overscrollEffect = rubber, content = content)
         Scrollbar(state, rubber, inset + 52.dp, end)
         if (over != null) CompositionLocalProvider(LocalBehind provides behind) { over(rubber) }
     }

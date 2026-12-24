@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
@@ -75,7 +76,8 @@ fun Root() {
         val all = rememberBehind()
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().behind(all)) {
-                Box(Modifier.fillMaxSize().behind(pages)) {
+                // (With the player all the way up there's nothing to be seen of what's under it.)
+                Box(Modifier.fillMaxSize().drawWithContent { if (Sheet.v.value < 1f) drawContent() }.behind(pages)) {
                     Box(Modifier.fillMaxSize().behind(ground)) { Backdrop() }
                     CompositionLocalProvider(LocalGround provides ground, LocalBehind provides ground) { Box(Modifier.fillMaxSize().nestedScroll(Fold)) { Pages() } }
                 }

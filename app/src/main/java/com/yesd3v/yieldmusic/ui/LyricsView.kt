@@ -3,6 +3,7 @@
 
 package com.yesd3v.yieldmusic.ui
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -37,15 +38,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -71,14 +73,16 @@ import com.yesd3v.yieldmusic.look.fade
 import com.yesd3v.yieldmusic.look.mix
 import com.yesd3v.yieldmusic.play.LyricsNow
 import com.yesd3v.yieldmusic.play.Play
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sign
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** How long the lines take to their new places, how much later each one sets off than the one before, and how long the way back to the song is (seconds). */
 private const val JUMP = 0.78
@@ -224,12 +228,12 @@ fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
         val shown = remember(f) { Animatable(0f) }
         LaunchedEffect(f) { shown.animateTo(1f, tween(520, easing = Ease)) }
         val tapped by rememberUpdatedState(bars)
-        Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; alpha = shown.value; translationY = (1 - shown.value) * 28.dp.toPx() }.drawWithContent {
-            drawContent()
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown.value; translationY = (1 - shown.value) * 28.dp.toPx() }.drawWithContent {
             // They come up out of nothing at both ends.
-            val a = 34.dp.toPx() / size.height
-            val b = 1 - floor / size.height
-            drawRect(Brush.verticalGradient(0f to Color.Transparent, a to Color.Black, (b - 0.13f).coerceAtLeast(a) to Color.Black, b.coerceIn(a + 0.01f, 1f) to Color.Transparent), blendMode = BlendMode.DstIn)
+            val a = 34.dp.toPx()
+            val end = (size.height - floor).coerceAtLeast(a + 1)
+            val from = (end - 0.13f * size.height).coerceAtLeast(a)
+            softEnds(a, Brush.verticalGradient(listOf(Color.Transparent, Color.Black), 0f, a), from, end, Brush.verticalGradient(listOf(Color.Black, Color.Transparent), from, end))
         }.scrollable(scroll, Orientation.Vertical, rubber).pointerInput(f) {
             detectTapGestures { o ->
                 val at = f.drawn(f.now)
@@ -250,6 +254,59 @@ private fun lit(p: Palette) = if (p.glass) if (p.light) Color(0xF0101014) else C
 private fun dim(p: Palette) = if (p.light) Color(0xFF101014).copy(alpha = 0.34f) else Color.White.copy(alpha = if (p.glass) 0.37f else 0.36f)
 private fun dimBack(p: Palette) = if (p.light) Color(0xFF101014).copy(alpha = 0.25f) else Color.White.copy(alpha = if (p.glass) 0.27f else 0.25f)
 
+/** How far out of focus the pictures of a line are (as `blur` below counts it). */
+private val BLURS = floatArrayOf(3.4f, 6f, 9f)
+private fun strongest(p: Palette) = maxOf(dim(p).alpha, p.subtle.alpha)
+
+/**
+ * A line out of focus: a small picture of it, drawn larger. What's blurred has no fine detail, so nobody can tell; blurring the line itself on
+ * every frame takes a hundred times as much of the graphics memory.
+ */
+private class Hazy(val image: ImageBitmap, val k: Float, val pad: Float) {
+    fun draw(d: DrawScope, c: Color, alpha: Float) = d.withTransform({ translate(-pad, -pad); scale(1 / k, 1 / k, Offset.Zero) }) { drawImage(image, alpha = alpha.coerceIn(0f, 1f), colorFilter = ColorFilter.tint(c)) }
+}
+
+private fun hazy(m: TextMeasurer, r: Row, strength: Float, p: Palette, d: Density): List<Hazy> {
+    // (Laid out once more, as the ones on the screen are being drawn meanwhile.)
+    fun again(l: TextLayoutResult) = m.measure(l.layoutInput.text, l.layoutInput.style, constraints = l.layoutInput.constraints)
+    val most = strongest(p)
+    val parts = listOfNotNull(r.main?.let { Triple(again(it.l), r.mainY, dim(p).alpha / most) }, r.back?.let { Triple(again(it.l), r.backY, dimBack(p).alpha / most) }, r.note?.let { Triple(again(it), r.noteY, p.subtle.alpha / most) })
+    val w = parts.maxOfOrNull { it.first.size.width } ?: 1
+    return BLURS.map { b ->
+        // Small enough for the blur to be the same few steps for each of them.
+        val soft = 0.577f * b * strength * 0.42f * d.density + 0.5f
+        val k = (1.41f / soft).coerceAtMost(1f)
+        val pad = ceil(3 * soft)
+        val map = Bitmap.createBitmap(ceil((w + 2 * pad) * k).toInt(), ceil((r.h + 2 * pad) * k).toInt(), Bitmap.Config.ALPHA_8)
+        val c = Canvas(android.graphics.Canvas(map))
+        c.scale(k, k); c.translate(pad, pad)
+        for ((l, y, v) in parts) { c.save(); c.translate(0f, y); l.multiParagraph.paint(c, Color.Black.copy(alpha = v)); c.restore() }
+        soften(map)
+        Hazy(map.asImageBitmap(), k, pad)
+    }
+}
+
+/** Three times the average of each point and the ones next to it, both ways: as good as a real blur. */
+private fun soften(m: Bitmap) {
+    val (w, h, row) = Triple(m.width, m.height, m.rowBytes)
+    val all = ByteBuffer.allocate(row * h)
+    m.copyPixelsToBuffer(all)
+    val p = all.array()
+    fun along(start: Int, n: Int, step: Int) {
+        var before = 0
+        var here = p[start].toInt() and 255
+        for (i in 0 until n) {
+            val at = start + i * step
+            val next = if (i + 1 < n) p[at + step].toInt() and 255 else 0
+            p[at] = ((before + here + next + 1) / 3).toByte()
+            before = here; here = next
+        }
+    }
+    repeat(3) { for (y in 0 until h) along(y * row, w, 1); for (x in 0 until w) along(x, h, row) }
+    all.rewind()
+    m.copyPixelsFromBuffer(all)
+}
+
 @Composable
 private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
     val colors = LocalColors.current
@@ -267,13 +324,18 @@ private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
         d == 0f -> 1.5f to 0.85f
         else -> (3.4f + (d - 1) * 1.7f).coerceAtMost(9f) to (0.92f - d * 0.11f).coerceAtLeast(0.42f)
     }
-    val b by animateFloatAsState(blur * strength, glide(420), label = "blur")
+    // Its pictures out of focus are made when they're needed, and then they're there.
+    val density = LocalDensity.current
+    val fonts = LocalFontFamilyResolver.current
+    val dir = LocalLayoutDirection.current
+    var haze by remember(strength) { mutableStateOf<List<Hazy>?>(null) }
+    if (synced && !held && strength > 0 && haze == null && !r.line.isBreak) LaunchedEffect(r, strength) { haze = withContext(Dispatchers.Default) { hazy(TextMeasurer(fonts, density, dir, 0), r, strength, colors.p, density) } }
+    val b by animateFloatAsState(if (haze != null) blur else 0f, glide(420), label = "blur")
     val a by animateFloatAsState(seen, glide(420), label = "seen")
     val grown by animateFloatAsState(if (on || !synced) 1f else 0f, glide(380), label = "grown")
     // The light goes out slowly once it's sung.
     val light = remember { Animatable(0f) }
     LaunchedEffect(on) { if (on) light.snapTo(1f) else light.animateTo(0f, glide(560)) }
-    val density = LocalDensity.current
     val h = with(density) { r.h.toDp() }
     val w = with(density) { f.laid.rows.maxOf { x -> maxOf(x.main?.l?.size?.width ?: 0, x.back?.l?.size?.width ?: 0, x.note?.size?.width ?: 0, 120) }.toDp() }
     Spacer(Modifier.padding(start = side).size(w, h).graphicsLayer {
@@ -281,21 +343,33 @@ private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
         translationY = r.y - f.drawn(t) + f.shift(i, t)
         val s = 0.96f + 0.04f * grown
         scaleX = s; scaleY = s; transformOrigin = TransformOrigin(0f, 0.5f)
-        alpha = a
-        val px = b * 0.42f * density.density
-        renderEffect = if (canBlur && px > 0.6f) BlurEffect(px, px, TileMode.Decal) else null
     }.drawBehind {
         val p = colors.p
-        val (bright, off, offBack) = Triple(lit(p), dim(p), dimBack(p))
+        val all = haze
+        // Between which two of its pictures it is: 0 is the line itself, as sharp as it gets.
+        var k = 0
+        while (k < BLURS.size && b > BLURS[k]) k++
+        val low = if (k == 0) 0f else BLURS[k - 1]
+        val part = if (all == null) 0f else if (k == BLURS.size) 1f else ((b - low) / (BLURS[k] - low)).coerceIn(0f, 1f)
+        if (all != null) {
+            val c = dim(p).copy(alpha = 1f).mix(lit(p).copy(alpha = 1f), light.value)
+            // (While it goes out of focus its light goes too.)
+            val much = strongest(p) + (1 - strongest(p)) * light.value
+            if (k in 1..BLURS.size && part < 1f) all[k - 1].draw(this, c, much * a * (1 - part))
+            if (part > 0.004f) all[minOf(k, BLURS.size - 1)].draw(this, c, much * a * part)
+            if (k > 0) return@drawBehind
+        }
+        val see = a * (1 - part)
+        val (bright, off, offBack) = Triple(lit(p).fade(see), dim(p).fade(see), dimBack(p).fade(see))
         if (r.line.isBreak) {
             val (start, end) = (r.line.time ?: 0.0) to r.line.end
             dots(2.dp.toPx(), size.height / 2, 12.dp.toPx(), if (on) (f.pos - start).toFloat() to (end - start).toFloat() else null, off, bright)
             return@drawBehind
         }
         val glow = light.value
-        r.main?.let { m -> sung(m, r.mainY, off, if (synced) bright else Color.White.copy(alpha = if (p.light) 0f else 0.85f), if (synced) glow else 1f, if (!synced || !on || !r.line.wordTimed) null else f.pos) }
-        r.back?.let { m -> sung(m, r.backY, offBack, if (synced) bright.fade(0.85f) else Color.White.copy(alpha = 0.6f), if (synced) glow else 1f, if (!synced || !on || !r.line.wordTimed) null else f.pos) }
-        r.note?.let { drawText(it, p.subtle, Offset(1f, r.noteY)) }
+        r.main?.let { m -> sung(m, r.mainY, off, if (synced) bright else Color.White.copy(alpha = if (p.light) 0f else 0.85f * see), if (synced) glow else 1f, if (!synced || !on || !r.line.wordTimed) null else f.pos) }
+        r.back?.let { m -> sung(m, r.backY, offBack, if (synced) bright.fade(0.85f) else Color.White.copy(alpha = 0.6f * see), if (synced) glow else 1f, if (!synced || !on || !r.line.wordTimed) null else f.pos) }
+        r.note?.let { drawText(it, p.subtle.fade(see), Offset(1f, r.noteY)) }
     })
 }
 

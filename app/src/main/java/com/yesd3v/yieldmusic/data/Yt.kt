@@ -235,7 +235,12 @@ object Yt {
     }
 
     /** A video's audio files, at addresses that were just tried. */
+    /** Everyone was turned away a moment ago: for a few seconds YouTube isn't asked again, that would only make it worse. */
+    @Volatile private var rest = 0L
+    private val resting get() = System.nanoTime() < rest
+
     private fun lookUp(id: String): List<Stream> {
+        if (resting) throw Trouble.Refused()
         var odd: String? = null
         val why = ArrayList<String>()
         for (n in 1..MAX_VISITORS) {
@@ -272,7 +277,8 @@ object Yt {
             if (status != "OK") why += "$status ${reason.take(40)}"
             dropVisitor(visitor)
         }
-        Store.log("youtube: $id: $MAX_VISITORS visitors in a row were refused ($why)")
+        Store.log("youtube: $id: $MAX_VISITORS visitors in a row were refused (${why.distinct()})")
+        rest = System.nanoTime() + 3_500_000_000
         throw Trouble.Refused()
     }
 
@@ -285,7 +291,7 @@ object Yt {
     /** Asked as a visitor too: without one, YouTube wants a sign-in from addresses it has seen a lot of. A visitor it still doesn't like is swapped, once or twice. */
     private fun quickAnswer(id: String): Json {
         var answer = Json(null)
-        for (n in 1..3) {
+        if (!resting) for (n in 1..3) {
             val visitor = visitor()
             answer = Net.post(PLAYER, obj("videoId" to id, "contentCheckOk" to true, "racyCheckOk" to true, "context" to obj("client" to obj(
                 "clientName" to "IOS", "clientVersion" to "20.10.4", "deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82", "visitorData" to visitor, "hl" to "en", "gl" to "US"))), "User-Agent" to QUICK_AGENT)

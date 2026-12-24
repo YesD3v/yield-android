@@ -84,9 +84,17 @@ object Play : Engine.Listener {
 
     private var controller: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
 
+    /**
+     * Opens the player and listens to it. The service comes through here as well: Android may start that one first, all by itself (after it closed
+     * Yield, or for a headphone's button), and then nobody would hear what the player says.
+     */
+    fun player() {
+        Engine.open(Yield.context)
+        if (Engine.listener !== this) { Engine.listener = this; sound() }
+    }
     /** Opens the player and the service that keeps it going in the background. */
     private fun wake() {
-        if (!Engine.ready) { Engine.open(Yield.context); Engine.listener = this; sound() }
+        player()
         if (controller == null) controller = MediaController.Builder(Yield.context, SessionToken(Yield.context, ComponentName(Yield.context, PlaybackService::class.java))).buildAsync()
     }
     /** The service was stopped (Yield was swiped away). */
@@ -415,6 +423,13 @@ object Play : Engine.Listener {
             Yield.later(1200L * tries) { Yield.drop(n); if (current === s) start(s, at, false) }
             return
         }
+        if (e is Trouble.Refused) {
+            // It's not this song: every other one would be refused just as well. That's usually over in a moment.
+            if (tries >= WAITS.size) { tries = 0; busy = false; return Yield.fail(tf("Couldn't fetch “{0}”", s.title), e) }
+            val n = Yield.working(tf("YouTube is refusing right now, trying again ({0} of {1})", tries + 1, WAITS.size))
+            Yield.later(WAITS[tries++]) { Yield.drop(n); if (current === s && !playing && Engine.player.playWhenReady) start(s, at, false) }
+            return
+        }
         // This one is over: it's the next that didn't come. That one gets a try of its own.
         if (length > 0 && at > length - 1.5) { record(whole = true); return skip(false) }
         // It broke off in the middle: fetched again and continued from there, once.
@@ -425,6 +440,7 @@ object Play : Engine.Listener {
         Yield.later(800) { if (current === s) skip(false) }
     }
 
+    private val WAITS = longArrayOf(4000, 9000, 20_000)
     private var stranded = false
     /** Without the internet: on with what's on this phone, and if that's nothing, everything stops. */
     private fun goOnHere() {
