@@ -95,7 +95,7 @@ private fun smooth(p: Pixels): ImageBitmap {
     return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
 }
 
-private class Layer(val image: ImageBitmap?, val colors: List<Color>, val half: Boolean)
+private class Layer(val image: ImageBitmap?, val colors: List<Color>, val half: Boolean, val glare: Float = 0f)
 
 private fun DrawScope.stretched(i: ImageBitmap, at: Offset, side: Offset, alpha: Float) = drawImage(i, IntOffset.Zero, IntSize(i.width, i.height), IntOffset(at.x.toInt(), at.y.toInt()), IntSize(side.x.toInt(), side.y.toInt()), alpha, filterQuality = FilterQuality.High)
 
@@ -114,7 +114,7 @@ fun Backdrop(modifier: Modifier = Modifier, player: Boolean = false) {
     LaunchedEffect(half, key) {
         val made = withContext(Dispatchers.Default) {
             val accent = if (set.lookColorMode == "theme") accentFromChoice(colorOf(set.lookColor) ?: hex(0xFFDFF5CB), light) else accentFromCover(mood?.main, light)
-            if (half) Layer(smooth(wash(mood, accent, light)), emptyList(), true) else if (mood != null) Layer(smooth(mood.blur), listOf(mood.a, mood.c, mood.b), false) else Layer(null, emptyList(), false)
+            if (half) Layer(smooth(wash(mood, accent, light)), emptyList(), true) else if (mood != null) Layer(smooth(mood.blur), listOf(mood.a, mood.c, mood.b), false, mood.glare) else Layer(null, emptyList(), false)
         }
         val first = now == null
         old = now
@@ -152,6 +152,8 @@ fun Backdrop(modifier: Modifier = Modifier, player: Boolean = false) {
                 // The middle of it: a phone is narrow.
                 stretched(l.image, Offset((size.width - side) / 2, -out) + go, Offset(side, side), o)
                 drawRect(Brush.linearGradient(l.colors.map { it.copy(alpha = tint * o) }, Offset.Zero, Offset(size.width, size.height)))
+                // Words stand right on it here: a white cover is taken back until they can be read.
+                if (!light && l.glare > 0.01f) drawRect(Color.Black.copy(alpha = 0.36f * l.glare * o))
             }
             val bright = set.backdropBrightness.toFloat()
             if (light) drawRect(hex(0xFFFCFCFE).copy(alpha = (0.6f + (bright - 50) / 50 * 0.3f).coerceIn(0.3f, 0.9f)))

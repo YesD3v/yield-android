@@ -175,6 +175,8 @@ class Mood(
     val blur: Pixels, val a: Color, val b: Color, val c: Color, val main: Main?,
     /** How bright it is where buttons (at its top) and a name (at its lower end) stand on it, 0..1. */
     val top: Float = 0f, val low: Float = 0f,
+    /** How much of it is so bright that white words get lost on it, 0..1. */
+    val glare: Float = 0f,
 ) {
     val hue get() = hueOf(main)
 }
@@ -242,8 +244,11 @@ fun mood(p: Pixels): Mood {
     }
     val d = p.data.copyOf()
     repeat(3) { for (sideways in booleanArrayOf(true, false)) boxBlur(d, p.w, p.h, sideways) }
+    val soft = Pixels(d, p.w, p.h)
+    val light = FloatArray(p.w * p.h) { 0.299f * soft.r(it) + 0.587f * soft.g(it) + 0.114f * soft.b(it) }.sortedArray()
+    val glare = soft(light[light.size * 4 / 5], 0.56f, 0.88f)
     fun bright(from: Float, to: Float): Float { val rows = (p.h * from).toInt() * p.w until (p.h * to).toInt() * p.w; return rows.sumOf { (0.299f * p.r(it) + 0.587f * p.g(it) + 0.114f * p.b(it)).toDouble() }.toFloat() / rows.count().coerceAtLeast(1) }
-    return Mood(Pixels(d, p.w, p.h), tune(a, much), tune(b, much), tune(all, much), main, bright(0.06f, 0.26f), bright(0.7f, 0.95f))
+    return Mood(Pixels(d, p.w, p.h), tune(a, much), tune(b, much), tune(all, much), main, bright(0.06f, 0.26f), bright(0.7f, 0.95f), glare)
 }
 
 private fun boxBlur(d: IntArray, w: Int, h: Int, sideways: Boolean) {

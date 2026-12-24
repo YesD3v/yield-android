@@ -15,7 +15,6 @@ import com.yesd3v.yieldmusic.data.Listen
 import com.yesd3v.yieldmusic.data.Track
 import com.yesd3v.yieldmusic.data.UserPlaylist
 import com.yesd3v.yieldmusic.data.t
-import com.yesd3v.yieldmusic.data.tf
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 
@@ -28,7 +27,7 @@ object HandOver {
     class Shelf(val liked: List<Track>, val playlists: List<UserPlaylist>, val kept: List<Pair<Collection, List<Track>>>, val artists: List<Releases.Followed>, val heard: List<Listen>) {
         val empty get() = liked.isEmpty() && playlists.isEmpty() && kept.isEmpty() && artists.isEmpty() && heard.isEmpty()
         /** What it says about itself: the kinds there are some of. */
-        val parts get() = listOf(liked.size to "liked songs", playlists.size to "playlists", kept.size to "saved albums and lists", artists.size to "artists", heard.size to "songs you've played").filter { it.first > 0 }
+        val parts get() = listOf(liked.size to "liked songs", playlists.size to "playlists", kept.size to "saved albums and lists", artists.size to "artists", heard.distinctBy { it.key }.size to "songs you've played").filter { it.first > 0 }
     }
     var offered by mutableStateOf<Shelf?>(null)
 
@@ -86,6 +85,6 @@ object HandOver {
         val s = offered ?: return
         offered = null
         Yield.bring(s)
-        Yield.done(tf("Your library is here: {0}", s.parts.take(2).joinToString(", ") { "${it.first} ${t(it.second)}" }))
+        Yield.done(t("Your library is here"))
     }
 }

@@ -365,8 +365,12 @@ object Play : Engine.Listener {
     }
     fun pause() { if (Engine.ready) Engine.player.pause() }
 
+    /** Goes up with every jump to another place in the song: what shows the time looks again, also while it's paused. */
+    var jumps by mutableIntStateOf(0)
+        private set
     fun seek(to: Double) {
         if (!loaded || !Engine.ready) resumeAt = to.coerceAtLeast(0.0) else Engine.player.seekTo((to * 1000).toLong().coerceAtLeast(0))
+        jumps++
         saveSoon()
     }
 

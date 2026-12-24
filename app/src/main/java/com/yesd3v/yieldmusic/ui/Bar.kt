@@ -91,7 +91,7 @@ object Fold : NestedScrollConnection {
 fun position(often: Long = 200): State<Double> {
     val at = remember { mutableDoubleStateOf(Play.position) }
     val v = Play.version
-    LaunchedEffect(Play.playing, Play.current?.key, v, often) { at.doubleValue = Play.position; while (Play.playing) { delay(often); at.doubleValue = Play.position }; delay(120); at.doubleValue = Play.position }
+    LaunchedEffect(Play.playing, Play.current?.key, v, Play.jumps, often) { at.doubleValue = Play.position; while (Play.playing) { delay(often); at.doubleValue = Play.position }; delay(120); at.doubleValue = Play.position }
     return at
 }
 

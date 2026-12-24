@@ -365,9 +365,22 @@ object LyricsFinder {
     }
 
     /** Lines in another language, through Google Translate. Only when that's switched on. */
-    fun translate(lines: List<String>, to: String): List<String> = lines.chunked(40).flatMap { part ->
-        val v = Net.form("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$to&dt=t", listOf("q" to part.joinToString("\n")))
-        val got = v[0].list.joinToString("") { it[0].str ?: "" }.split('\n').map { it.trim() }
-        part.indices.map { got.getOrElse(it) { "" } }
+    fun translate(lines: List<String>, to: String) = inPlace(lines) { text ->
+        Net.form("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$to&dt=t", listOf("q" to text))[0].list.joinToString("") { it[0].str ?: "" }
+    }
+
+    /**
+     * Asks for these lines, many at a time, and puts each answer where its line is. Empty ones aren't sent: at the start of a text they get lost, and
+     * every line after them had the next one's words. If as many lines don't come back, it's asked in halves.
+     */
+    fun inPlace(lines: List<String>, ask: (String) -> String): List<String> {
+        val out = Array(lines.size) { "" }
+        fun some(which: List<Int>) {
+            val got = ask(which.joinToString("\n") { lines[it].trim() }).trim('\n').split('\n').map { it.trim() }
+            if (got.size == which.size || which.size == 1) which.forEachIndexed { n, i -> out[i] = if (which.size == 1) got.joinToString(" ") else got[n] }
+            else { some(which.take(which.size / 2)); some(which.drop(which.size / 2)) }
+        }
+        lines.indices.filter { lines[it].isNotBlank() }.chunked(40).forEach(::some)
+        return out.toList()
     }
 }
