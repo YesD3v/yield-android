@@ -405,10 +405,11 @@ object Yield {
         liked = liked + s.liked.filter { have.add(who(it)) }
         likedKeys = liked.mapTo(HashSet()) { it.key }
         Store.save("liked.json") { liked.map { it.json() } }
-        playlists = playlists + s.playlists.filter { p -> playlists.none { it.id == p.id } }
+        val lists = s.playlists.filter { p -> playlists.none { it.id == p.id } }
+        playlists = playlists + lists
         savePlaylists()
         val new = s.kept.filter { k -> !isKept(k.first.id) }
-        change { copy(collections = collections + new.map { it.first }) }
+        change { (s.ways?.on(this) ?: this).copy(collections = collections + new.map { it.first }) }
         imported = imported + new.filter { it.second.isNotEmpty() }.associate { it.first.id to it.second }
         saveImported()
         heard = (heard + s.heard).distinctBy { it.key + it.at }.sortedByDescending { it.at }.take(2000)
@@ -418,7 +419,18 @@ object Yield {
         // The songs of lists that came by name only are fetched one after the other.
         val empty = new.filter { it.second.isEmpty() }.map { it.first }
         work({ empty.mapNotNull { c -> if (Net.gone) null else runCatching { c.id to Links.open(Links.of(c)) { _, _ -> }.songs }.getOrNull()?.takeIf { it.second.isNotEmpty() } } }) { r -> imported = imported + r.getOrDefault(emptyList()).toMap(); saveImported() }
+        // So are the ones that are part of a playlist.
+        for (p in lists) s.open[p.id]?.let { parts -> work({ parts.map { a -> a to runCatching { a.get() }.getOrDefault(emptyList()) } }) { r -> r.onSuccess { fill(p, it) } } }
+        // And what somebody isn't interested in is looked up by its name.
+        if (s.not.isNotEmpty()) work({ s.not.mapNotNull { n -> runCatching { HandOver.named(n, s) }.getOrNull() } }) { r -> r.getOrDefault(emptyList()).asReversed().forEach(Not::add); dropTurnedDown() }
         buildHome(Random.nextLong())
+    }
+    /** The songs of a playlist that was brought along, now that every part of it is here. A list that couldn't be had is kept by itself instead. */
+    private fun fill(p: UserPlaylist, parts: List<Pair<HandOver.Part, List<Track>>>) {
+        val all = parts.flatMap { it.second }.distinctBy { it.key }
+        put(p.id) { it.copy(tracks = if (it.tracks == p.tracks) all else (it.tracks + all).distinctBy { x -> x.key }) }
+        val lost = parts.filter { it.second.isEmpty() }.mapNotNull { it.first.list }.filter { !isKept(it.id) }
+        if (lost.isNotEmpty()) change { copy(collections = collections + lost) }
     }
 
     fun isPinned(key: String) = key in set.pinned
@@ -619,7 +631,12 @@ object Yield {
             o.loading = false
             o.progress = null
             r.onSuccess { p ->
-                p.collection?.takeIf { isKept(it.id) && p.songs.isNotEmpty() }?.let { imported = imported + (it.id to p.songs); saveImported() }
+                p.collection?.takeIf { isKept(it.id) && p.songs.isNotEmpty() }?.let { c ->
+                    val was = imported[c.id]
+                    imported = imported + (c.id to p.songs)
+                    saveImported()
+                    if (was != null) Downloads.follow(was, p.songs)
+                }
                 p.songs.take(2).forEach { Yt.warm(it) }
                 o.page = p
                 if (p.isArtist && p.allSongsId != null) moreSongs(o, 100) // (the page itself comes with five)

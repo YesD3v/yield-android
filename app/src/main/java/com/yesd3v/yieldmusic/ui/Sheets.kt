@@ -121,7 +121,7 @@ private fun BringSheet() = Drawer(HandOver.offered, { HandOver.offered = null })
         Txt(t("Bring your library along?"), type(25f, 700, true, 1.08f, align = TextAlign.Center), Modifier.padding(top = 14.dp, start = 20.dp, end = 20.dp), 2)
         Txt(t("This is what your other app has. It goes in beside what's here already."), type(14.5f, 500, line = 1.4f, align = TextAlign.Center), Modifier.padding(top = 6.dp, start = 28.dp, end = 28.dp), 3) { it.subtle }
     }
-    Group(side = 14.dp) { for ((n, what) in s.parts) SetRow(when (what) { "liked songs" -> Icons.HEART; "playlists" -> Icons.PLAYLIST; "artists" -> Icons.SINGER; "songs you've played" -> Icons.HISTORY; else -> Icons.COVERS }, t(what).replaceFirstChar { it.uppercase() }) { Txt(thousands(n.toLong()), type(16f, 700)) { it.accent } } }
+    Group(side = 14.dp) { for ((n, what) in s.parts) SetRow(when (what) { "liked songs" -> Icons.HEART; "playlists" -> Icons.PLAYLIST; "artists" -> Icons.SINGER; "songs you've played" -> Icons.HISTORY; "downloaded songs" -> Icons.DOWNLOAD; "your settings" -> Icons.SETTINGS; else -> Icons.COVERS }, t(what).replaceFirstChar { it.uppercase() }) { if (what == "your settings") Ico(Icons.CHECK, 18.dp) { it.accent } else Txt(thousands(n.toLong()), type(16f, 700)) { it.accent } } }
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
         Pill(t("Ignore"), null, Modifier.weight(1f), false, 48.dp) { HandOver.offered = null }
         Pill(t("Confirm"), Icons.CHECK, Modifier.weight(1f), true, 48.dp) { HandOver.bring() }

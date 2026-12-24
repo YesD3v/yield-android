@@ -5,24 +5,26 @@ package com.yesd3v.yieldmusic.data
 
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /** Songs downloaded to play without the internet: the Offline folder and its list. */
 object Offline {
-    class Kept(val file: String, val track: Track)
+    /** `also`: a song that's here under another name already, the one a second service has for it. It isn't listed twice, and goes with the first. */
+    class Kept(val file: String, val track: Track, val also: Boolean = false)
     private val list = ConcurrentHashMap<String, Kept>()
     private val dir get() = File(Store.data, "Offline")
 
     fun open() {
-        Store.load("downloads.json").map.forEach { (k, v) -> Json(v).let { list[k] = Kept(it["file"].str ?: "", Track.read(it["track"])) } }
+        Store.load("downloads.json").map.forEach { (k, v) -> Json(v).let { list[k] = Kept(it["file"].str ?: "", Track.read(it["track"]), it["also"].bool ?: false) } }
     }
 
     fun has(key: String) = list.containsKey(key)
-    val count get() = list.size
+    val count get() = list.values.count { !it.also }
     /** The song's file, if it's downloaded. */
     fun find(key: String): String? = list[key]?.let { File(dir, it.file) }?.takeIf { it.exists() }?.path
     /** The newest first. */
-    fun songs(): List<Track> = list.values.map { File(dir, it.file).lastModified() to it.track }.sortedWith(compareBy({ -it.first }, { it.second.title })).map { it.second }
+    fun songs(): List<Track> = list.values.filter { !it.also }.map { File(dir, it.file).lastModified() to it.track }.sortedWith(compareBy({ -it.first }, { it.second.title })).map { it.second }
     fun size() = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
     /** Downloads a song and keeps it (blocks until it's all in, or it's called off). */
@@ -50,14 +52,62 @@ object Offline {
         save()
     }
 
+    /** Left free on the phone, whatever comes along. */
+    private const val ROOM = 200L shl 20
+
+    /** Keeps a song whose file is somewhere else already: a copy of it. `at` is when it's from, for its place among the others. */
+    fun take(t: Track, size: Long, at: Long, open: () -> InputStream) {
+        val id = t.youtubeId ?: throw IOException("it has no number")
+        dir.mkdirs()
+        if (dir.usableSpace in 1 until size + ROOM) throw Trouble.NoRoom()
+        val part = File(dir, "$id.part")
+        try {
+            open().use { i -> part.outputStream().use { i.copyTo(it, 1 shl 16) } }
+            if (size > 0 && part.length() != size) throw IOException("only ${part.length()} of $size bytes came")
+            val name = "$id.${kind(part) ?: throw IOException("that isn't a song")}"
+            part.setLastModified(at)
+            if (!part.renameTo(File(dir, name))) throw IOException("couldn't save it")
+            list[t.key] = Kept(name, t)
+        } finally { part.delete() }
+        save()
+    }
+    /** What kind of file a song is, by how it starts. */
+    private fun kind(f: File): String? {
+        val b = ByteArray(8)
+        if (f.inputStream().use { it.read(b) } < 8) return null
+        return if (b[0] == 0x1A.toByte() && b[1] == 0x45.toByte() && b[2] == 0xDF.toByte() && b[3] == 0xA3.toByte()) "webm" else if (String(b, 4, 4, Charsets.ISO_8859_1) == "ftyp") "m4a" else null
+    }
+
+    /** The same songs under other names: what's downloaded of them goes by the new ones. Where `used` still knows the old one too, it goes by both. */
+    fun follow(was: List<Track>, now: List<Track>, used: (String) -> Boolean): Boolean {
+        val had = was.filter { has(it.key) }
+        if (had.isEmpty()) return false
+        fun who(t: Track) = squash(cleanTitle(t.title)) to squash(names(t.artist).firstOrNull() ?: "")
+        val by = had.associateBy(::who)
+        val gone = HashSet<String>()
+        var any = false
+        for (t in now) if (!has(t.key)) {
+            val old = by[who(t)] ?: continue
+            val k = list[old.key] ?: continue
+            val stays = old.key in gone || used(old.key)
+            list[t.key] = Kept(k.file, t, k.also || stays)
+            if (!stays) gone += old.key
+            any = true
+        }
+        gone.forEach { list.remove(it) }
+        if (any) save()
+        return any
+    }
+
     fun remove(key: String) {
         val k = list.remove(key) ?: return
+        if (!k.also) list.entries.removeIf { it.value.also && it.value.file == k.file }
         // Two songs can share one upload.
         if (list.values.none { it.file == k.file }) File(dir, k.file).delete()
         save()
     }
 
-    private fun save() = Store.save("downloads.json") { list.mapValues { obj("file" to it.value.file, "track" to it.value.track.json()) } }
+    private fun save() = Store.save("downloads.json") { list.mapValues { obj("file" to it.value.file, "track" to it.value.track.json()) + if (it.value.also) mapOf("also" to true) else emptyMap() } }
 }
 
 /** Songs streamed lately, kept on disk up to a size, so they start at once the next time. */

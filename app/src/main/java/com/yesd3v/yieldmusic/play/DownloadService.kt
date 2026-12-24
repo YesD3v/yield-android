@@ -26,7 +26,7 @@ class DownloadService : Service() {
         val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, "downloads").setSmallIcon(R.drawable.ic_notification).setContentTitle(t("Downloading songs")).setContentIntent(open).setOngoing(true).setProgress(0, 0, true).build()
         runCatching { if (Build.VERSION.SDK_INT >= 29) startForeground(77, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(77, n) }
-        if (!Downloads.on || Downloads.paused) stopSelf()
+        if (!Downloads.busy) stopSelf()
         return START_NOT_STICKY
     }
     override fun onTimeout(id: Int, type: Int) { Downloads.pause(); stopSelf() }

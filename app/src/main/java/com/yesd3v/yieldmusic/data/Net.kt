@@ -21,6 +21,7 @@ sealed class Trouble(said: String) : IOException(said) {
     class Status(val code: Int) : Trouble("HTTP $code")
     /** YouTube turned every visitor away: it's refusing us for now, not this one song. */
     class Refused : Trouble("YouTube refused every visitor")
+    class NoRoom : Trouble("the phone is full")
     class Other(val why: String) : Trouble(why)
 
     /** The reason in a few plain words, when there's one worth saying. */
@@ -32,6 +33,7 @@ sealed class Trouble(said: String) : IOException(said) {
             else -> "the server didn't answer"
         }
         is Down -> "the server didn't answer"
+        is NoRoom -> "there's no room left on this phone"
         is Other -> if ("isn't there any more" in why) "the file is gone" else null
     }
 }

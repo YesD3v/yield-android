@@ -3,6 +3,7 @@
 
 package com.yesd3v.yieldmusic
 
+import android.net.Uri
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -12,6 +13,7 @@ import androidx.compose.runtime.setValue
 import com.yesd3v.yieldmusic.data.*
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.play.PlaybackService
+import java.io.IOException
 
 enum class Got { None, Busy, Paused, All }
 
@@ -180,6 +182,44 @@ object Downloads {
         version++
         if (had.size == 1) Yield.done(tf("Removed the download of “{0}”", had[0].title)) else if (had.isNotEmpty()) Yield.done(tf("Removed {0} downloads", had.size))
     }
+
+    /** Another app's downloads are being copied. */
+    private var bringing = false
+    /** Something is on its way that Yield has to stay awake for. */
+    val busy get() = on && !paused || bringing
+
+    /** Takes over what another app has downloaded: a copy of every file, so that app can go afterwards. */
+    fun bring(all: List<HandOver.Got>) {
+        val want = all.filter { !Offline.has(it.song.key) }.distinctBy { it.song.key }
+        if (want.isEmpty()) return Yield.done(t("Your library is here"))
+        fun words(i: Int) = tf("Bringing your downloads along: {0} of {1}", i, want.size)
+        val n = Yield.working(words(1))
+        val now = System.currentTimeMillis()
+        var why: Throwable? = null
+        bringing = true
+        PlaybackService.downloading(true)
+        Yield.work({
+            want.withIndex().count { (i, g) ->
+                Yield.later(0) { Yield.progress(n, words(i + 1), i.toFloat() / want.size) }
+                // (The newest first, as they were.)
+                runCatching { Offline.take(g.song, g.size, now - i * 1000L) { Yield.context.contentResolver.openInputStream(Uri.parse(g.from)) ?: throw IOException("there's nothing there") } }
+                    .onFailure { why = it; Store.log("brought along: ${g.song.title}: ${it.message}") }.isSuccess
+            }
+        }) { r ->
+            val here = r.getOrDefault(0)
+            bringing = false
+            if (!busy) PlaybackService.downloading(false)
+            version++
+            Yield.drop(n)
+            if (here == want.size) Yield.done(if (here == 1) t("Your library is here, with 1 downloaded song") else tf("Your library is here, with {0} downloaded songs", here))
+            else Yield.fail(tf("Your library is here, but {0} of {1} downloaded songs couldn't come along", want.size - here, want.size), why)
+            // A song that plays without the internet has its lyrics then too.
+            if (Yield.set.downloadLyrics) Yield.later(5000) { lyrics() }
+        }
+    }
+
+    /** A list came in anew, and another service has other numbers for its songs: what was downloaded of them still is. */
+    fun follow(was: List<Track>, now: List<Track>) { if (Offline.follow(was, now) { k -> Yield.everySong.any { it.key == k } }) version++ }
 
     /** The lyrics of songs that were downloaded without them. */
     fun lyrics() {
