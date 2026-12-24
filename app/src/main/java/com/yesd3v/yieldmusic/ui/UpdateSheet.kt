@@ -158,7 +158,8 @@ fun UpdateSheet() = Drawer(Updates.info.takeIf { Updates.shown }, { Updates.show
     val hint = when (s) {
         Step.Found -> "Your library, playlists and settings stay as they are."
         Step.Getting, Step.Paused, Step.Waiting, Step.Checking -> "Hide this and keep listening. If it's cut off, it picks up where it was."
-        Step.Ready, Step.Allow, Step.Installing -> "Yield closes for a moment and opens again, and your song carries on."
+        Step.Ready, Step.Allow -> "Yield closes for a moment and opens again, and your song carries on."
+        Step.Installing -> "If Google Play Protect asks about Yield, let it check the app. Yield opens again by itself."
         else -> ""
     }
     if (hint.isNotEmpty()) Txt(t(hint), type(12.8f, 500, line = 1.35f, align = TextAlign.Center), Modifier.fillMaxWidth().padding(horizontal = 26.dp), 3) { it.subtle }

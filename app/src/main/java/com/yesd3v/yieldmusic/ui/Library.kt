@@ -119,7 +119,7 @@ fun LibTile(i: LibItem, key: String, modifier: Modifier = Modifier, small: Boole
     val round = i.group == 3
     val shape = if (round) CircleShape else CoverShape
     val radius = with(LocalDensity.current) { if (round) 300.dp.toPx() else 14.dp.toPx() }
-    Column(modifier.tap(0.965f, i.title, held = { Yield.menu(i, at?.boundsInRoot() ?: it) }) { tap?.invoke() ?: if (i.song != null) Play.list(listOf(i.song), 0, true) else openItem(i, key) }, horizontalAlignment = if (small || round) Alignment.CenterHorizontally else Alignment.Start) {
+    Column(modifier.tap(0.965f, i.title, held = { Yield.menu(i, at?.boundsInRoot() ?: it) }) { tap?.invoke() ?: if (i.song != null) Play.list(listOf(i.song), 0, true) else openItem(i, key, 540) }, horizontalAlignment = if (small || round) Alignment.CenterHorizontally else Alignment.Start) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).onPlaced { at = it }.spot(key, radius)) { LibCover(i, shape, Modifier.fillMaxSize(), 540); if (i.song != null && Play.current?.key == i.song.key) Playing(shape) }
         val align = if (small || round) TextAlign.Center else TextAlign.Start
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) { Txt(i.title, type(if (small) 13f else 14.5f, 700, align = align), Modifier.weight(1f, false)); if (i.song?.explicit == true) { Spacer(Modifier.width(5.dp)); Explicit() } }
@@ -260,7 +260,7 @@ fun ShelfPage(v: View.Shelf) {
                 itemsIndexed(all, key = { _, i -> i.key }) { n, i ->
                     val key = "artists/$n"
                     val r = with(LocalDensity.current) { 27.dp.toPx() }
-                    Row(Modifier.fillMaxWidth().height(70.dp).tap(0.985f, i.title, held = { Yield.menu(i, it) }) { openItem(i, key) }.padding(horizontal = Side), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().height(70.dp).tap(0.985f, i.title, held = { Yield.menu(i, it) }) { openItem(i, key, 160) }.padding(horizontal = Side), verticalAlignment = Alignment.CenterVertically) {
                         LibCover(i, CircleShape, Modifier.size(54.dp).spot(key, r), 160)
                         Column(Modifier.weight(1f).padding(start = 14.dp)) { Txt(i.title, type(16f, 600)); Txt(i.subtitle, type(13f, 500)) { it.subtle } }
                         Ico(Icons.RIGHT, 16.dp) { it.faint }

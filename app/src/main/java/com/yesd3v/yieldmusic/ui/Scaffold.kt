@@ -25,8 +25,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -71,22 +73,37 @@ fun Page(state: LazyListState = rememberLazyListState(), start: Dp = topInset() 
             drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Black.copy(alpha = 0.25f), 1f to Color.Black, startY = 0f, endY = h + 14.dp.toPx()), size = Size(size.width, h + 14.dp.toPx()), blendMode = BlendMode.DstIn)
         } else Modifier.fillMaxSize()), state, PaddingValues(top = start, bottom = end), overscrollEffect = rubber, content = content)
         Scrollbar(state, rubber, inset + 52.dp, end)
-        if (over != null) androidx.compose.runtime.CompositionLocalProvider(LocalBehind provides behind) { over(rubber) }
+        if (over != null) CompositionLocalProvider(LocalBehind provides behind) { over(rubber) }
     }
 }
 
+/** Over a cover that reaches up to the top of the screen: the clock and the buttons can be read on it, on a bright one too. */
+@Composable
+fun TopShade() {
+    val inset = topInset()
+    Box(Modifier.fillMaxWidth().height(inset + 104.dp).drawBehind {
+        drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent), endY = (inset + 40.dp).toPx()))
+        val b = Glare.top.value
+        if (b > 0.01f) drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f * b), Color.Transparent)))
+    })
+}
+/** How bright the cover is that buttons are on, if they're on one. */
+private val LocalOnCover = staticCompositionLocalOf<(() -> Float)?> { null }
+
 /** What floats over the top of a page: back at the left, its own buttons at the right, and its name in between once that's scrolled away. */
 @Composable
-fun BoxScope.TopBar(title: String, shown: Boolean, back: Boolean = true, buttons: @Composable RowScope.() -> Unit = {}) {
+fun BoxScope.TopBar(title: String, shown: Boolean, back: Boolean = true, cover: Boolean = false, buttons: @Composable RowScope.() -> Unit = {}) {
     val v by animateFloatAsState(if (shown) 1f else 0f, glide(220), label = "bar")
     val inset = topInset()
     val colors = LocalColors.current
     Box(Modifier.fillMaxWidth().height(inset + 58.dp).align(Alignment.TopCenter)) {
         if (v > 0.01f) Box(Modifier.fillMaxSize().frost(androidx.compose.ui.graphics.RectangleShape, { it.bar }, solid = { ground(it).copy(alpha = 0.97f) }, shown = { v }, line = false).drawBehind { drawRect(colors.p.divider.fade(v), Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) })
         Row(Modifier.fillMaxWidth().padding(top = inset + 7.dp, start = 14.dp, end = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CompositionLocalProvider(LocalOnCover provides if (cover) { { Glare.top.value * (1 - v) } } else null) {
             if (back) RoundButton(Icons.BACK, t("Back")) { goBack() }
             Txt(title, type(16.5f, 700, align = if (back) TextAlign.Center else TextAlign.Start), Modifier.weight(1f).graphicsLayer { alpha = v; translationY = (1 - v) * 10.dp.toPx() })
             buttons()
+            }
         }
     }
 }
@@ -96,5 +113,6 @@ fun BoxScope.TopBar(title: String, shown: Boolean, back: Boolean = true, buttons
 fun RoundButton(i: com.yesd3v.yieldmusic.look.Icon, label: String, modifier: Modifier = Modifier, w: Dp = 44.dp, act: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     val colors = LocalColors.current
-    Box(modifier.size(w, 42.dp).tap(0.9f, label, act = act).frost(shape, { Color.Transparent }, 14.dp, solid = { ground(it).copy(alpha = 0.72f) }, line = false).drawBehind { quiet(colors.p, 14.dp.toPx(), if (colors.p.glass) 1f else 0.55f) }, Alignment.Center) { Morph(i, 21.dp) { it.quietInk } }
+    val on = LocalOnCover.current
+    Box(modifier.size(w, 42.dp).tap(0.9f, label, act = act).frost(shape, { if (it.light) Color.Transparent else Color.Black.copy(alpha = 0.4f * (on?.invoke() ?: 0f)) }, 14.dp, solid = { ground(it).copy(alpha = 0.72f) }, line = false).drawBehind { quiet(colors.p, 14.dp.toPx(), if (colors.p.glass) 1f else 0.55f) }, Alignment.Center) { Morph(i, 21.dp) { it.quietInk } }
 }

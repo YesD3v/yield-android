@@ -58,6 +58,12 @@ object Trying {
                 from.listFiles()?.forEach { it.copyTo(java.io.File(to, it.name), true) }
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
+            "home" -> { // what Home is made from, and what it became
+                val songs = Yield.playlists.flatMap { it.tracks } + Yield.imported.values.flatten()
+                android.util.Log.i("Yield", "home: ${Yield.heard.size} listens, ${Yield.liked.size} liked, ${Yield.playlists.size} playlists, kept ${Yield.set.collections.map { it.id to (Yield.imported[it.id]?.size ?: -1) }}, ${songs.size} songs in them; ${com.yesd3v.yieldmusic.data.Home.scores(Yield.heard, Yield.liked, songs, Yield.set.taste).entries.sortedByDescending { it.value }.take(6)}")
+                android.util.Log.i("Yield", "home: day ${Yield.home.day}, rows ${Yield.home.sections.map { it.title to it.items.size }}, hidden ${Yield.set.taste.hiddenRows}, busy ${Yield.homeBusy}, ready ${Yield.ready}, cut off ${Yield.cutOff}; ${Yield.set.taste}")
+                if (v == "new") Yield.buildHome(kotlin.random.Random.nextLong())
+            }
             "say" -> Yield.done(v)
             "work" -> Yield.working(v)
             "fail" -> Yield.fail(v)

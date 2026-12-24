@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -123,9 +124,11 @@ fun SearchScreen() {
     Box(Modifier.fillMaxSize()) {
         if (up < 0.99f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1 - up; translationY = -up * 30.dp.toPx() }) {
             val cards = Yield.explore.rows.firstOrNull { it.items.all { t -> t.kind == TileKind.Category } }?.items ?: emptyList()
+            val a = rememberArrival(cards.isNotEmpty() || Yield.cutOff)
             Page(state, inset + 62.dp + 74.dp, again = Yield.tab == Tab.Search) {
-                itemsIndexed(cards.chunked(2), key = { i, p -> "$i ${p[0].key}" }) { r, p -> Row(Modifier.padding(horizontal = Side).padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { p.forEachIndexed { c, tile -> TileView(tile, "genre/${r * 2 + c}", Modifier.weight(1f), null) }; if (p.size == 1) Spacer(Modifier.weight(1f)) } }
-                if (cards.isEmpty()) if (Yield.cutOff) item { Nothing(Icons.OFFLINE, t("No internet"), t("Your Library can still be searched.")) } else item { Column(Modifier.padding(horizontal = Side), Arrangement.spacedBy(14.dp)) { repeat(5) { Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { repeat(2) { Ghost(Modifier.weight(1f).height(110.dp), CoverShape) } } } } }
+                standIn(a) { Column(Modifier.padding(horizontal = Side), Arrangement.spacedBy(14.dp)) { repeat(5) { Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { repeat(2) { Ghost(Modifier.weight(1f).height(110.dp), CoverShape) } } } } }
+                itemsIndexed(cards.chunked(2), key = { i, p -> "$i ${p[0].key}" }) { r, p -> Row(Modifier.arriving(a).padding(horizontal = Side).padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) { p.forEachIndexed { c, tile -> TileView(tile, "genre/${r * 2 + c}", Modifier.weight(1f), null) }; if (p.size == 1) Spacer(Modifier.weight(1f)) } }
+                if (cards.isEmpty() && a.there) item { Nothing(Icons.OFFLINE, t("No internet"), t("Your Library can still be searched.")) }
             }
         }
         if (up > 0.01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = up }) { Results(found, inset + 4.dp + 52.dp + (if (Yield.query.isEmpty() || Yield.searchMine) 62.dp else 104.dp)) }
@@ -181,6 +184,9 @@ private fun Results(state: androidx.compose.foundation.lazy.LazyListState, top: 
     val tiles = Yield.foundTiles
     val kind = Yield.searchKind
     fun picked(s: Track) = Yield.remember(Tile.of(s, listOf(s), 0))
+    val a = rememberArrival(songs.isNotEmpty() || tiles.isNotEmpty() || !Yield.searchBusy)
+    // (Not all of it is found at the same time: what's there makes room for what comes later.)
+    @Composable fun LazyItemScope.moves() = Modifier.animateItem(glide(260), springy(800f, 1f), glide(120)).arriving(a)
     Page(state, top, fade = false) {
         when {
             link != null -> item(key = "link") {
@@ -203,17 +209,18 @@ private fun Results(state: androidx.compose.foundation.lazy.LazyListState, top: 
                 if (mine.isEmpty() && shelves.isEmpty()) item { Nothing(Icons.LIBRARY, t("Nothing in your Library"), "") }
             }
             else -> {
-                if (kind == 0) itemsIndexed(mine.take(3), key = { _, s -> "mine ${s.key}" }) { i, s -> SongRow(s, null, note = "${t("From your library")} · ${s.artist}") { picked(s); Play.list(mine, i, false) } }
+                standIn(a) { GhostRows(8) }
+                if (kind == 0) itemsIndexed(mine.take(3), key = { _, s -> "mine ${s.key}" }) { i, s -> Box(moves()) { SongRow(s, null, note = "${t("From your library")} · ${s.artist}") { picked(s); Play.list(mine, i, false) } } }
                 val own = mine.take(3).mapTo(HashSet()) { com.yesd3v.yieldmusic.data.squash(it.title + it.primaryArtist) }
                 val artists = tiles.filter { it.round }
                 // The artist first, when that's plainly who is meant.
                 val sure = artists.firstOrNull { com.yesd3v.yieldmusic.data.squash(it.title) == com.yesd3v.yieldmusic.data.squash(q) }
-                if (kind == 0 && sure != null) item(key = "sure") { Found(sure, "found/sure") }
+                if (kind == 0 && sure != null) item(key = "sure") { Found(sure, "found/sure", moves()) }
                 if (kind <= 1) itemsIndexed(songs.filter { kind == 1 || com.yesd3v.yieldmusic.data.squash(it.title + it.primaryArtist) !in own }.take(if (kind == 0) 12 else 40), key = { i, s -> "song $i ${s.youtubeId}" }) { i, s ->
-                    SongRow(s, null, note = if (kind == 0) "${t("Song")} · ${s.artist}" else null) { picked(s); Play.list(listOf(s), 0, true) }
+                    Box(moves()) { SongRow(s, null, note = if (kind == 0) "${t("Song")} · ${s.artist}" else null) { picked(s); Play.list(listOf(s), 0, true) } }
                 }
-                if (kind != 1) itemsIndexed(tiles.filter { it !== sure && (kind == 0 || kind == 2 && it.round || kind == 3 && it.kind == TileKind.Album || kind == 4 && it.kind == TileKind.Playlist) }, key = { i, x -> "$i ${x.key}" }) { i, x -> Found(x, "found/$i") }
-                if (songs.isEmpty() && tiles.isEmpty()) if (Yield.searchBusy) item(key = "busy") { GhostRows(8) } else item(key = "none") { Nothing(if (Yield.cutOff) Icons.OFFLINE else Icons.SEARCH, t(if (Yield.cutOff) "No internet" else "Nothing found"), "") }
+                if (kind != 1) itemsIndexed(tiles.filter { it !== sure && (kind == 0 || kind == 2 && it.round || kind == 3 && it.kind == TileKind.Album || kind == 4 && it.kind == TileKind.Playlist) }, key = { i, x -> "$i ${x.key}" }) { i, x -> Found(x, "found/$i", moves()) }
+                if (songs.isEmpty() && tiles.isEmpty() && a.there) item(key = "none") { Nothing(if (Yield.cutOff) Icons.OFFLINE else Icons.SEARCH, t(if (Yield.cutOff) "No internet" else "Nothing found"), "") }
             }
         }
     }
@@ -222,7 +229,7 @@ private fun Results(state: androidx.compose.foundation.lazy.LazyListState, top: 
 @Composable
 private fun Shelfed(i: LibItem, key: String) {
     val r = with(LocalDensity.current) { if (i.group == 3) 24.dp.toPx() else 9.dp.toPx() }
-    Row(Modifier.fillMaxWidth().height(64.dp).tap(0.985f, i.title, held = { Yield.menu(i, it) }) { openItem(i, key) }.padding(horizontal = Side), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(64.dp).tap(0.985f, i.title, held = { Yield.menu(i, it) }) { openItem(i, key, 160) }.padding(horizontal = Side), verticalAlignment = Alignment.CenterVertically) {
         LibCover(i, if (i.group == 3) CircleShape else SmallShape, Modifier.size(48.dp).spot(key, r), 160)
         Column(Modifier.weight(1f).padding(start = 13.dp)) { Txt(i.title, type(15.5f, 600)); Txt(i.subtitle, type(13f, 500)) { it.subtle } }
         Ico(Icons.RIGHT, 16.dp) { it.faint }
@@ -237,7 +244,7 @@ private fun Found(x: Tile, key: String, modifier: Modifier = Modifier) {
     val s = x.song?.takeIf { x.kind == TileKind.Track }
     if (s != null) return SongRow(s, null, note = "$kind · ${s.artist}", modifier = modifier) { Yield.remember(x); Play.list(listOf(s), 0, true) }
     val r = with(LocalDensity.current) { if (x.round) 24.dp.toPx() else 9.dp.toPx() }
-    Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, x.title, held = { Yield.menu(x, it) }) { Yield.remember(x); openTile(x, key) }.padding(start = Side, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, x.title, held = { Yield.menu(x, it) }) { Yield.remember(x); openTile(x, key, 160) }.padding(start = Side, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Cover(x.image, if (x.round) CircleShape else SmallShape, Modifier.size(48.dp).spot(key, r), 160, words = false)
         Column(Modifier.weight(1f).padding(start = 13.dp)) { Txt(x.title, type(15.5f, 600)); Txt(said, type(13f, 500), Modifier.padding(top = 1.dp)) { it.subtle } }
         IconButton(Icons.DOTS_THREE, t("More"), box = 46.dp, icon = 20.dp) { Yield.menu(x) }

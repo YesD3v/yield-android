@@ -3,6 +3,7 @@
 
 package com.yesd3v.yieldmusic.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -52,6 +56,7 @@ import com.yesd3v.yieldmusic.Downloads
 import com.yesd3v.yieldmusic.LibItem
 import com.yesd3v.yieldmusic.View
 import com.yesd3v.yieldmusic.Yield
+import com.yesd3v.yieldmusic.data.Presets
 import com.yesd3v.yieldmusic.data.Section
 import com.yesd3v.yieldmusic.data.Tile
 import com.yesd3v.yieldmusic.data.TileKind
@@ -68,17 +73,20 @@ val CoverShape = RoundedCornerShape(14.dp)
 val SmallShape = RoundedCornerShape(9.dp)
 val Tile.round get() = kind == TileKind.Artist || kind == TileKind.SpotArtist
 
-/** Opens a tile, and its cover flies along to the page. */
-fun openTile(tile: Tile, key: String) {
-    if (tile.kind != TileKind.Track && tile.kind != TileKind.Category) {
-        Yield.open(tile, key)
-        Yield.top?.let { Flight.go(key, "page:${it.number}", tile.image) { m -> TileCover(tile, androidx.compose.ui.graphics.RectangleShape, m, 700) } }
-    } else Yield.open(tile)
+/** The page that was just opened: its cover comes along from where it was tapped. */
+private fun fly(key: String, look: Flight.Look) { val o = Yield.top ?: return; o.look = look; Flight.go(key, "page:${o.number}", o, look, false) }
+
+/** Opens a tile, and its cover flies along to the page. `px`: how large that was loaded. */
+fun openTile(tile: Tile, key: String, px: Int = 440) {
+    if (tile.kind == TileKind.Track || tile.kind == TileKind.Category) return Yield.open(tile)
+    Yield.open(tile, key)
+    fly(key, Flight.Look(tile.image, px, tile.coverText.takeIf { tile.kind == TileKind.Mix && Yield.set.mixNames && it.isNotEmpty() }))
 }
-fun openItem(i: LibItem, key: String) {
+fun openItem(i: LibItem, key: String, px: Int = 400) {
     val v = i.view ?: return
-    Yield.go(v, if (i.group == 3) Yield.face(i.title) else i.image, i.title, key)
-    Yield.top?.let { Flight.go(key, "page:${it.number}", i.image) { m -> LibCover(i, androidx.compose.ui.graphics.RectangleShape, m, 700) } }
+    val url = if (i.group == 3) Yield.face(i.title) else i.image
+    Yield.go(v, url, i.title, key)
+    fly(key, Flight.Look(url, px, url?.takeIf { it.startsWith("wave:") && Yield.set.listNames }?.let(Presets::parts)?.name?.takeIf { it.isNotBlank() }, true, i.icon, i.from.takeIf { Yield.set.serviceCorner }))
 }
 
 /** "601K subscribers" comes in English. */
@@ -235,6 +243,34 @@ private fun ShelfRow(s: Track, n: Int, note: String, tap: () -> Unit) {
 }
 
 // ---------------------------------------------------------------- what stands in while something loads
+
+/** Something that's waited for: once it's there it comes in softly, while what stood in for it goes. What's there from the start just is. */
+@Stable
+class Arrival(there: Boolean) {
+    var there by mutableStateOf(there)
+        internal set
+    /** Whether what stands in for it can still be seen. */
+    var standing by mutableStateOf(!there)
+        internal set
+    internal val v = Animatable(if (there) 1f else 0f)
+    internal val born = System.nanoTime()
+}
+@Composable
+fun rememberArrival(there: Boolean): Arrival {
+    val a = remember { Arrival(there) }
+    if (a.there != there) { a.there = there; if (!there) a.standing = true }
+    LaunchedEffect(there) {
+        // (What's there in no time comes in with its page.)
+        if (!there) a.v.animateTo(0f, glide(140)) else { if (System.nanoTime() - a.born < 90_000_000) a.v.snapTo(1f) else a.v.animateTo(1f, glide(360)); a.standing = false }
+    }
+    return a
+}
+/** For what was waited for. */
+fun Modifier.arriving(a: Arrival) = graphicsLayer { alpha = a.v.value }
+/** For what stands in for it: that takes no room any more once the real thing is there. */
+fun Modifier.leaving(a: Arrival) = layout { m, c -> val p = m.measure(c); layout(p.width, if (a.there) 0 else p.height) { p.place(0, 0) } }.graphicsLayer { alpha = 1 - a.v.value }
+/** What stands in for a page's rows. It goes in front of them. */
+fun LazyListScope.standIn(a: Arrival, ghosts: @Composable () -> Unit) { if (a.standing) item(key = "ghosts") { Box(Modifier.leaving(a)) { ghosts() } } }
 
 /** Soft shapes where things will be; a light moves over them. */
 @Composable

@@ -37,8 +37,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
@@ -90,6 +88,7 @@ fun PageScreen(o: Open) {
     val sign = when (o.view) { View.Liked -> Icons.HEART_FULL; View.Downloads -> Icons.DOWNLOAD; else -> null }
     var finding by rememberSaveable { mutableStateOf(false) }
     val density = LocalDensity.current
+    val light = LocalColors.current.p.light
     val inset = topInset()
     val songs = o.shown
     val mine = (o.view as? View.Mine)?.id
@@ -97,16 +96,17 @@ fun PageScreen(o: Open) {
     val edge = with(density) { (if (album) 330.dp else 330.dp).toPx() }
     val past by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > edge } }
     var here by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val a = rememberArrival(page != null || o.error != null)
     Page(state, 0.dp, fade = album, over = { rubber ->
         // Pulled down with some force, the page has a field to find a song in.
         val far = with(density) { 72.dp.toPx() }
         LaunchedEffect(rubber) { snapshotFlow { rubber.overY > far }.collect { if (it && !finding && (o.page?.songs?.size ?: 0) > 5) finding = true } }
         LaunchedEffect(state) { snapshotFlow { state.firstVisibleItemIndex > 1 }.collect { if (it && o.filter.isEmpty()) finding = false } }
-        TopBar(title, past) {
+        TopBar(title, past, cover = !album) {
             val link = page?.collection?.let(Links::address)
-            if (link != null) RoundButton(Icons.SHARE, t("Share")) { Yield.share(title, link) }
-            if (mine != null) RoundButton(Icons.EDIT, t("Edit")) { Yield.edit(mine) }
-            if (page != null) RoundButton(Icons.DOTS_THREE, t("More"), Modifier.onPlaced { here = it }) { Yield.menu(o, here?.boundsInRoot()) }
+            if (link != null) RoundButton(Icons.SHARE, t("Share"), Modifier.arriving(a)) { Yield.share(title, link) }
+            if (mine != null) RoundButton(Icons.EDIT, t("Edit"), Modifier.arriving(a)) { Yield.edit(mine) }
+            if (page != null) RoundButton(Icons.DOTS_THREE, t("More"), Modifier.arriving(a).onPlaced { here = it }) { Yield.menu(o, here?.boundsInRoot()) }
         }
     }) {
         item(key = "head") {
@@ -117,64 +117,69 @@ fun PageScreen(o: Open) {
                     Spacer(Modifier.height(inset + 66.dp + field))
                     BoxWithConstraints(Modifier.fillMaxWidth(), Alignment.Center) {
                         val side = (maxWidth * 0.68f).coerceAtMost(320.dp)
-                        Box(Modifier.size(side)) { Cover(image, RoundedCornerShape(16.dp), Modifier.fillMaxSize().spot(key, with(density) { 16.dp.toPx() }), 800) }
+                        Box(Modifier.size(side)) { Cover(image, RoundedCornerShape(16.dp), Modifier.fillMaxSize().spot(key, with(density) { 16.dp.toPx() }), 1080, under = o.look?.takeIf { it.url == image }?.px ?: 0) }
                     }
                     Spacer(Modifier.height(22.dp))
                 } else Box(Modifier.fillMaxWidth()) {
                     // The cover reaches from side to side, and melts into the page.
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).offset(y = 0.dp).padding(top = 0.dp).graphicsLayer { translationY = field.toPx() * 0.6f + if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset * 0.35f else 0f; compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).graphicsLayer { translationY = field.toPx() * 0.6f + if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset * 0.35f else 0f; compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
                         drawContent()
-                        drawRect(Brush.verticalGradient(0.48f to Color.Black, 0.72f to Color.Black.copy(alpha = 0.72f), 0.9f to Color.Black.copy(alpha = 0.2f), 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                        melt(light)
                     }) {
-                        if (sign != null) SignCover(sign, RectangleShape, Modifier.fillMaxSize().spot(key, 0f))
-                        else if (o.view is View.Mix) MixCover(o, Modifier.fillMaxSize().spot(key, 0f))
-                        else Cover(image, RectangleShape, Modifier.fillMaxSize().spot(key, 0f), 1080)
+                        if (sign != null) SignCover(sign, RectangleShape, Modifier.fillMaxSize().spot(key, 0f, true))
+                        // (Without its name on it: that stands right under it.)
+                        else Cover(image, RectangleShape, Modifier.fillMaxSize().spot(key, 0f, true), 1080, words = false, under = o.look?.takeIf { it.url == image }?.px ?: 0)
                     }
-                    Box(Modifier.fillMaxWidth().height(inset + 40.dp).drawBehind { drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent))) })
+                    TopShade()
                 }
                 Column(Modifier.fillMaxWidth().then(if (album) Modifier else Modifier.offset(y = (-58).dp + field)).padding(horizontal = Side), horizontalAlignment = Alignment.CenterHorizontally) {
                     Txt(title, type(if (title.length > 24) 23f else 27f, 700, true, 1.12f, 1.16f, TextAlign.Center), lines = 3)
-                    val by = page?.subtitle ?: ""
-                    if (by.isNotEmpty()) Txt(by, type(16.5f, 500, align = TextAlign.Center), Modifier.padding(top = 5.dp).then(if (album) Modifier.tap(0.96f, by) { Yield.open(page?.songs?.firstOrNull()?.takeIf { it.artist == by }?.everyone?.firstOrNull() ?: Credit(by.substringBefore(',').substringBefore(" & ").trim())) } else Modifier), 2) { it.subtle }
-                    val all = page?.songs ?: emptyList()
-                    val facts = listOfNotNull(page?.year?.ifEmpty { null }, if (all.isNotEmpty()) if (all.size == 1) t("1 song") else tf("{0} songs", all.size) else null, longOf(all).ifEmpty { null })
-                    if (facts.isNotEmpty() && by != facts[0]) Txt(facts.joinToString(" · "), type(13f, 600, align = TextAlign.Center), Modifier.padding(top = 5.dp)) { it.faint }
-                    if (all.isNotEmpty()) Buttons(o)
-                    page?.description?.takeIf { it.isNotBlank() }?.let { about ->
-                        var open by rememberSaveable { mutableStateOf(false) }
-                        Txt(about, type(14f, 500, line = 1.4f), Modifier.fillMaxWidth().padding(top = 16.dp).tap(0.99f) { open = !open }, if (open) 40 else 2) { it.subtle }
+                    if (a.standing) Box(Modifier.leaving(a)) { GhostHead() }
+                    Column(Modifier.fillMaxWidth().arriving(a), horizontalAlignment = Alignment.CenterHorizontally) {
+                        val by = page?.subtitle ?: ""
+                        if (by.isNotEmpty()) Txt(by, type(16.5f, 500, align = TextAlign.Center), Modifier.padding(top = 5.dp).then(if (album) Modifier.tap(0.96f, by) { Yield.open(page?.songs?.firstOrNull()?.takeIf { it.artist == by }?.everyone?.firstOrNull() ?: Credit(by.substringBefore(',').substringBefore(" & ").trim())) } else Modifier), 2) { it.subtle }
+                        val all = page?.songs ?: emptyList()
+                        val facts = listOfNotNull(page?.year?.ifEmpty { null }, if (all.isNotEmpty()) if (all.size == 1) t("1 song") else tf("{0} songs", all.size) else null, longOf(all).ifEmpty { null })
+                        if (facts.isNotEmpty() && by != facts[0]) Txt(facts.joinToString(" · "), type(13f, 600, align = TextAlign.Center), Modifier.padding(top = 5.dp)) { it.faint }
+                        if (all.isNotEmpty()) Buttons(o)
+                        page?.description?.takeIf { it.isNotBlank() }?.let { about ->
+                            var open by rememberSaveable { mutableStateOf(false) }
+                            Txt(about, type(14f, 500, line = 1.4f), Modifier.fillMaxWidth().padding(top = 16.dp).tap(0.99f) { open = !open }, if (open) 40 else 2) { it.subtle }
+                        }
                     }
                 }
             }
             if (field > 2.dp) Box(Modifier.padding(top = inset + 58.dp).height(field).fillMaxWidth().padding(horizontal = 14.dp).graphicsLayer { alpha = (field.value / 62f).coerceIn(0f, 1f); clip = false }, Alignment.Center) { FindField(o) }
         }
+        standIn(a) { Column(Modifier.graphicsLayer { translationY = if (album) 0f else (-44).dp.toPx() }) { o.progress?.let { (a, b) -> Txt(tf("{0} of {1} songs", a, b), type(13f, 600), Modifier.padding(start = Side, bottom = 10.dp)) { it.subtle } }; GhostRows(8, album) } }
         if (page != null) {
             val shift = if (album) 0.dp else (-44).dp
             itemsIndexed(songs, key = { i, s -> "$i ${s.key}" }, contentType = { _, _ -> "song" }) { i, s ->
-                Column(Modifier.graphicsLayer { translationY = shift.toPx() }) {
+                Column(Modifier.arriving(a).graphicsLayer { translationY = shift.toPx() }) {
                     SongRow(s, if (album) o.songs.indexOf(s) + 1 else null, mine, note = if (album && s.artist == page.subtitle) s.durationText else null) { val q = o.songs; Play.tapped(q, if (q.size == songs.size) i else q.indexOf(s)) }
                     if (i < songs.size - 1) RowLine(album)
                 }
             }
             if (songs.isEmpty() && o.filter.isNotEmpty()) item { Nothing(Icons.SEARCH, t("Nothing found"), "") }
             if (page.songs.isEmpty() && page.sections.isEmpty() && !o.loading) item { Nothing(sign ?: Icons.PLAYLIST, t(if (o.view == View.Liked) "No liked songs yet" else "Nothing here yet"), t(if (o.view == View.Liked) "Tap the heart on a song and it's kept here." else "Hold a song down anywhere to add it here.")) }
-            page.sections.forEachIndexed { i, s -> item(key = "more $i ${s.title}") { SectionView(s, "p${o.number}/$i ${s.title}") } }
+            page.sections.forEachIndexed { i, s -> item(key = "more $i ${s.title}") { Box(Modifier.arriving(a)) { SectionView(s, "p${o.number}/$i ${s.title}") } } }
         } else if (o.error != null) item { Nothing(if (Yield.cutOff) Icons.OFFLINE else Icons.HELP, t("Couldn't be loaded"), o.error!!, button = t("Try again")) { Yield.load(o) } }
-        else item { Column(Modifier.graphicsLayer { translationY = if (album) 0f else (-20).dp.toPx() }) { o.progress?.let { (a, b) -> Txt(tf("{0} of {1} songs", a, b), type(13f, 600), Modifier.padding(start = Side, bottom = 10.dp)) { it.subtle } }; GhostRows(8, album) } }
     }
-}
-
-@Composable
-private fun MixCover(o: Open, modifier: Modifier) {
-    val v = o.view as View.Mix
-    val tile = Yield.home.sections.flatMap { it.items }.firstOrNull { it.title == v.title }
-    Box(modifier) { Cover(o.page?.image ?: o.image, RectangleShape, Modifier.fillMaxSize(), 1080); if (tile != null && Yield.set.mixNames) Box(Modifier.fillMaxSize().graphicsLayer { alpha = 0f }) { Letters(tile.coverText) } }
 }
 
 @Composable
 private fun FindField(o: Open) {
     val keys = LocalFocusManager.current
     Field(o.filter, t("Find a song"), Modifier.fillMaxWidth().frost(RoundedCornerShape(15.dp), { Color.Transparent }, 18.dp, solid = { ground(it).copy(alpha = 0.85f) }, line = false), 46.dp, done = { keys.clearFocus() }, tail = if (o.filter.isNotEmpty()) ({ IconButton(Icons.CLOSE, t("Clear"), box = 40.dp, icon = 16.dp) { o.filter = "" } }) else null) { o.filter = it }
+}
+
+/** What stands in for the lines under a page's name and its buttons: as high as they are, so nothing moves when they come. */
+@Composable
+private fun GhostHead() = Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Box(Modifier.padding(top = 5.dp), Alignment.Center) { Txt(" ", type(16.5f, 500)); Ghost(Modifier.size(120.dp, 14.dp)) }
+    Box(Modifier.padding(top = 5.dp), Alignment.Center) { Txt(" ", type(13f, 600)); Ghost(Modifier.size(150.dp, 11.dp)) }
+    val shape = RoundedCornerShape(17.dp)
+    Row(Modifier.padding(top = 18.dp), Arrangement.spacedBy(14.dp)) { Ghost(Modifier.size(50.dp), shape); Ghost(Modifier.size(172.dp, 50.dp), shape); Ghost(Modifier.size(50.dp), shape) }
 }
 
 /** Shuffle, Play, and whether it's downloaded. */
@@ -214,15 +219,17 @@ private fun ArtistScreen(o: Open) {
     val state = rememberLazyListState()
     val name = page?.title ?: o.name
     val density = LocalDensity.current
+    val light = LocalColors.current.p.light
     val edge = with(density) { 300.dp.toPx() }
     val past by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > edge } }
     var here by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val inset = topInset()
+    val a = rememberArrival(page != null || o.error != null)
     Page(state, 0.dp, fade = false, over = {
-        TopBar(name, past) {
+        TopBar(name, past, cover = true) {
             val id = page?.collection?.id
-            if (page != null) RoundButton(if (Releases.follows(id)) Icons.BELL_ON else Icons.BELL, t("Follow")) { Releases.toggle(o) }
-            if (page != null) RoundButton(Icons.DOTS_THREE, t("More"), Modifier.onPlaced { here = it }) { Yield.menu(o, here?.boundsInRoot()) }
+            if (page != null) RoundButton(if (Releases.follows(id)) Icons.BELL_ON else Icons.BELL, t("Follow"), Modifier.arriving(a)) { Releases.toggle(o) }
+            if (page != null) RoundButton(Icons.DOTS_THREE, t("More"), Modifier.arriving(a).onPlaced { here = it }) { Yield.menu(o, here?.boundsInRoot()) }
         }
     }) {
         item(key = "head") {
@@ -230,31 +237,39 @@ private fun ArtistScreen(o: Open) {
                 val key = "page:${o.number}"
                 Box(Modifier.fillMaxSize().graphicsLayer { translationY = if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset * 0.35f else 0f; compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
                     drawContent()
-                    drawRect(Brush.verticalGradient(0.42f to Color.Black, 0.7f to Color.Black.copy(alpha = 0.7f), 0.9f to Color.Black.copy(alpha = 0.18f), 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-                }) { Cover(page?.banner ?: page?.image ?: o.image, RectangleShape, Modifier.fillMaxSize().spot(key, 0f), 1080) }
-                Box(Modifier.fillMaxWidth().height(inset + 40.dp).drawBehind { drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent))) })
+                    melt(light)
+                }) { Cover(page?.banner ?: page?.image ?: o.image, RectangleShape, Modifier.fillMaxSize().spot(key, 0f, true), 1080, under = o.look?.takeIf { it.url == o.image }?.px ?: 0) }
+                TopShade()
                 Column(Modifier.align(Alignment.BottomStart).padding(horizontal = Side)) {
                     Txt(name, type(if (name.length > 18) 32f else 42f, 700, true, 1.18f, 1.1f), lines = 2)
-                    if (page != null) Txt(said(page.subtitle), type(14.5f, 500), Modifier.padding(top = 4.dp)) { it.subtle }
-                    Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (page != null && page.songs.isNotEmpty()) {
-                            Pill(t("Play"), Icons.PLAY, Modifier.width(140.dp), true, 46.dp) { Play.all(page.songs, false) }
-                            GlassButton(Icons.SHUFFLE, t("Shuffle play"), w = 50.dp, h = 46.dp) { Play.all(page.songs, true) }
-                            page.radio?.let { r -> GlassButton(Icons.SPARK, t("Start artist mix"), w = 50.dp, h = 46.dp) { Play.artistMix(r) } }
+                    if (a.standing) Column(Modifier.leaving(a)) {
+                        Box(Modifier.padding(top = 4.dp), Alignment.CenterStart) { Txt(" ", type(14.5f, 500)); Ghost(Modifier.size(150.dp, 12.dp)) }
+                        val shape = RoundedCornerShape(15.dp)
+                        Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(10.dp)) { Ghost(Modifier.size(140.dp, 46.dp), shape); Ghost(Modifier.size(50.dp, 46.dp), shape); Ghost(Modifier.size(50.dp, 46.dp), shape) }
+                    }
+                    if (page != null) Column(Modifier.arriving(a)) {
+                        Txt(said(page.subtitle), type(14.5f, 500), Modifier.padding(top = 4.dp)) { it.subtle }
+                        Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (page.songs.isNotEmpty()) {
+                                Pill(t("Play"), Icons.PLAY, Modifier.width(140.dp), true, 46.dp) { Play.all(page.songs, false) }
+                                GlassButton(Icons.SHUFFLE, t("Shuffle play"), w = 50.dp, h = 46.dp) { Play.all(page.songs, true) }
+                                page.radio?.let { r -> GlassButton(Icons.SPARK, t("Start artist mix"), w = 50.dp, h = 46.dp) { Play.artistMix(r) } }
+                            }
                         }
                     }
                 }
             }
         }
-        if (page == null) { if (o.error != null) item { Nothing(Icons.HELP, t("Couldn't be loaded"), o.error!!, button = t("Try again")) { Yield.load(o) } } else item { GhostRows(4, true); GhostSection() }; return@Page }
+        if (page == null) { if (o.error != null) item { Nothing(Icons.HELP, t("Couldn't be loaded"), o.error!!, button = t("Try again")) { Yield.load(o) } } else standIn(a) { Column { GhostRows(4, true); GhostSection() } }; return@Page }
+        standIn(a) { Column { GhostRows(4, true); GhostSection() } }
         if (page.songs.isNotEmpty()) item(key = "songs") {
-            Column(Modifier.padding(top = 22.dp)) {
+            Column(Modifier.arriving(a).padding(top = 22.dp)) {
                 SectionHead(page.songsTitle.ifEmpty { "Songs" }, "", open = page.allSongsId?.let { id -> { Yield.go(View.Songs(id, page.title), page.image, tf("{0}: all songs", page.title)) } })
                 Spacer(Modifier.height(8.dp))
                 BoxWithConstraints { SongShelf(page.songs, page.title, maxWidth * 0.88f) }
             }
         }
-        page.sections.forEachIndexed { i, s -> item(key = "row $i ${s.title}") { SectionView(s, "p${o.number}/$i ${s.title}") { Yield.moreTiles(o.asked, page.sections, i) { new -> o.page = o.page?.let { p -> p.copy(sections = p.sections.map { if (it === s) new[0] else it }) } } } } }
+        page.sections.forEachIndexed { i, s -> item(key = "row $i ${s.title}") { Box(Modifier.arriving(a)) { SectionView(s, "p${o.number}/$i ${s.title}") { Yield.moreTiles(o.asked, page.sections, i) { new -> o.page = o.page?.let { p -> p.copy(sections = p.sections.map { if (it === s) new[0] else it }) } } } } } }
         if (page.bio.isNotEmpty()) item(key = "bio") {
             var open by rememberSaveable { mutableStateOf(false) }
             val colors = LocalColors.current
@@ -278,11 +293,13 @@ private fun BrowseScreen(o: Open) {
     val page = o.page
     val past by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 90 } }
     val title = page?.title?.ifEmpty { null } ?: o.name
+    val a = rememberArrival(page != null || o.error != null)
     Page(state, over = { TopBar(title, past) }) {
         item(key = "head") { Column(Modifier.padding(start = Side, end = Side, top = 58.dp)) { Heading(title, size = 32f, lines = 2); page?.subtitle?.takeIf { it.isNotEmpty() }?.let { Txt(t(it), type(14.5f, 500), Modifier.padding(top = 3.dp)) { p -> p.subtle } } } }
+        standIn(a) { Column { GhostSection(); GhostSection() } }
         if (page != null) {
             if (page.description.isNotEmpty()) item { Nothing(Icons.BELL, "", page.description) }
-            page.sections.forEachIndexed { i, s -> item(key = "$i ${s.title}") { SectionView(s, "p${o.number}/$i") { Yield.moreTiles(o.asked, page.sections, i) { new -> o.page = o.page?.let { p -> p.copy(sections = p.sections.map { if (it === s) new[0] else it }) } } } } }
-        } else if (o.error != null) item { Nothing(Icons.HELP, t("Couldn't be loaded"), o.error!!, button = t("Try again")) { Yield.load(o) } } else item { GhostSection(); GhostSection() }
+            page.sections.forEachIndexed { i, s -> item(key = "$i ${s.title}") { Box(Modifier.arriving(a)) { SectionView(s, "p${o.number}/$i") { Yield.moreTiles(o.asked, page.sections, i) { new -> o.page = o.page?.let { p -> p.copy(sections = p.sections.map { if (it === s) new[0] else it }) } } } } } }
+        } else if (o.error != null) item { Nothing(Icons.HELP, t("Couldn't be loaded"), o.error!!, button = t("Try again")) { Yield.load(o) } }
     }
 }

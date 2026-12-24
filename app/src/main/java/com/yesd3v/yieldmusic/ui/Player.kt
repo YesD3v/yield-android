@@ -192,7 +192,7 @@ private fun Player(s: Track) {
 
         Box(Modifier.fillMaxSize().graphicsLayer {
             val v = Sheet.v.value
-            translationY = (1 - v) * size.height
+            translationY = (1 - v) * (size.height + 8.dp.toPx()) // (a little further than the screen's end, so that its edge is gone too)
             if (v < 1f) { clip = true; val r = 34.dp.toPx() * (1 - v).coerceAtMost(0.5f) * 2; shape = RoundedCornerShape(topStart = r, topEnd = r) }
         }.wall().draggable(rememberDraggableState { d -> Sheet.pull(-d, scope) }, Orientation.Vertical, onDragStopped = { Sheet.settle(-it, scope) }).nestedScroll(nested)) {
             Backdrop(player = true)
@@ -283,7 +283,9 @@ private fun BigCover(s: Track, big: Rect, head: Rect, mode: () -> Float) {
             }
         }
     }.tap(1f, null, held = { Yield.menu(s, at = it) }) { if (Sheet.mode != 0) Sheet.mode = 0 }) {
-        SongCover(now, androidx.compose.ui.graphics.RectangleShape, Modifier.fillMaxSize(), 1080)
+        // It starts as the small one that's there already, and ends as that again.
+        SongCover(now, androidx.compose.ui.graphics.RectangleShape, Modifier.fillMaxSize(), 1080, 160)
+        if (!Yield.player) SongCover(now, androidx.compose.ui.graphics.RectangleShape, Modifier.fillMaxSize().graphicsLayer { alpha = (1 - Sheet.v.value * 4).coerceIn(0f, 1f) }, 160)
         old?.let { o -> SongCover(o, androidx.compose.ui.graphics.RectangleShape, Modifier.fillMaxSize().graphicsLayer { alpha = 1 - swap.value }, 1080) }
     }
 }

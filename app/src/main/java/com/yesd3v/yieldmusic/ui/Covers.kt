@@ -6,6 +6,7 @@ package com.yesd3v.yieldmusic.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.decode.DataSource
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.yesd3v.yieldmusic.App
@@ -43,33 +45,46 @@ import com.yesd3v.yieldmusic.data.Track
 import com.yesd3v.yieldmusic.data.Ytm
 import com.yesd3v.yieldmusic.look.Icon
 import com.yesd3v.yieldmusic.look.Icons
+import kotlinx.coroutines.delay
 
 /** What Coil is asked for: an address, or a cover Yield draws itself. Google's pictures come in the size that's needed. */
 fun source(url: String, px: Int): Any = if (Covers.isDrawn(url)) App.Drawn(Yield.picture(url)).let { if (Covers.isDrawn(it.url)) it else source(it.url, px) } else if (url.startsWith("/")) java.io.File(url) else Ytm.sized(url, if (px > 640) 1080 else if (px > 300) 544 else 226)
 
-/** A cover. Until it's there, a quiet note stands in for it. */
+/** One picture, as large as it's loaded. */
+private data class Pic(val url: String, val px: Int, val from: Any) { constructor(url: String, px: Int) : this(url, px, source(url, px)) }
+private const val FADE = 220
+
+/**
+ * A cover. Until it's there, a quiet note stands in for it, or what was there before: the picture it had, or a smaller one of the same that's
+ * loaded already (`under`). That stays until the new one has come in over it.
+ */
 @Composable
-fun Cover(url: String?, shape: Shape, modifier: Modifier = Modifier, px: Int = 400, fade: Boolean = true, words: Boolean = true) {
+fun Cover(url: String?, shape: Shape, modifier: Modifier = Modifier, px: Int = 400, fade: Boolean = true, words: Boolean = true, under: Int = 0) {
     val colors = LocalColors.current
     val context = LocalContext.current
-    var there by remember(url) { mutableStateOf(false) }
+    val now = url?.let { Pic(it, px) }
+    var had by remember { mutableStateOf(if (url != null && under > 0) Pic(url, under) else null) }
+    var coming by remember(now) { mutableStateOf(false) }
+    if (coming) LaunchedEffect(now) { delay(FADE + 30L); had = now; coming = false }
     Box(modifier.clip(shape).drawBehind {
-        if (!there) {
+        if (had == null) {
             val ink = colors.p.text
             drawRect(Brush.linearGradient(listOf(ink.copy(alpha = 0.13f), ink.copy(alpha = 0.05f))))
             icon(Icons.NOTE, center, size.minDimension * 0.46f, ink.copy(alpha = 0.34f))
         }
     }) {
-        if (url != null) {
-            val from = source(url, px)
-            AsyncImage(remember(from, px) { ImageRequest.Builder(context).data(from).size(px).crossfade(if (fade) 220 else 0).build() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onSuccess = { there = true })
-            if (words && url.startsWith("wave:") && Yield.set.listNames) Presets.parts(url)?.name?.takeIf { it.isNotBlank() }?.let { Letters(it, true) }
+        if (now != null) {
+            had?.takeIf { it != now }?.let { p -> AsyncImage(remember(p) { ImageRequest.Builder(context).data(p.from).size(p.px).build() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            AsyncImage(remember(now, fade) { ImageRequest.Builder(context).data(now.from).size(px).crossfade(if (fade) FADE else 0).build() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                onSuccess = { if (fade && it.result.dataSource != DataSource.MEMORY_CACHE) coming = true else had = now },
+                onError = { if (had?.url != now.url) had = null })
+            if (words && now.url.startsWith("wave:") && Yield.set.listNames) Presets.parts(now.url)?.name?.takeIf { it.isNotBlank() }?.let { Letters(it, true) }
         }
     }
 }
 
 @Composable
-fun SongCover(t: Track, shape: Shape, modifier: Modifier = Modifier, px: Int = 160) = Cover(Yield.coverOf(t), shape, modifier, px)
+fun SongCover(t: Track, shape: Shape, modifier: Modifier = Modifier, px: Int = 160, under: Int = 0) = Cover(Yield.coverOf(t), shape, modifier, px, under = under)
 
 /** Liked Songs, downloads: a sign on the look's own colors. */
 @Composable
@@ -107,7 +122,10 @@ fun Letters(text: String, own: Boolean = false) {
             out += Put(r, Offset(31 * k, y))
             if (b.isNotEmpty()) { val q = m.measure(b, style, softWrap = false, maxLines = 1); out += Put(q, Offset(449 * k - q.size.width, y)) }
         }
+        // On a picture that's shown in full, which can be bright right there, there's a little shade under them.
+        val shade = if (own || Yield.set.mixDots) null else Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.26f), 0.3f to Color.Transparent, 0.42f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.62f))
         onDrawBehind {
+            shade?.let { drawRect(it) }
             mark(Rect(Offset(31 * k, 31 * k), Size(58 * k, 53 * k)), Color.White)
             for (p in out) drawText(p.l, Color.White, p.at)
         }
@@ -157,7 +175,7 @@ fun TileCover(t: Tile, shape: Shape, modifier: Modifier = Modifier, px: Int = 44
     Box(modifier) {
         val song = t.song.takeIf { t.kind == TileKind.Track }
         Cover(if (song != null) Yield.coverOf(song) ?: t.image else t.image, shape, Modifier.fillMaxSize(), px)
-        if (t.kind == TileKind.Mix && Yield.set.mixNames) Letters(t.coverText)
+        if (t.kind == TileKind.Mix && Yield.set.mixNames) Box(Modifier.fillMaxSize().clip(shape)) { Letters(t.coverText) }
         if (t.kind == TileKind.Category && Yield.set.genreNames) CardLetters(t.title)
     }
 }

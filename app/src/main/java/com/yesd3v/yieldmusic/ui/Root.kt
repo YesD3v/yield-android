@@ -7,12 +7,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,9 +24,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.yesd3v.yieldmusic.Open
 import com.yesd3v.yieldmusic.Tab
@@ -38,7 +39,8 @@ import com.yesd3v.yieldmusic.play.Play
 /** Back by one page, and the cover flies back to where it came from. */
 fun goBack() {
     val o = Yield.top
-    if (o?.from != null) Flight.go("page:${o.number}", o.from!!, o.page?.image ?: o.image, true)
+    val look = o?.look
+    if (o?.from != null && look != null) Flight.go("page:${o.number}", o.from!!, o, look, true)
     Yield.back()
 }
 
@@ -65,6 +67,7 @@ fun Root() {
     // The background is made of what's open, or of what plays.
     val shown = Yield.top?.takeIf { !Yield.player }?.let { o -> if (o.view is View.Setting || o.view is View.Shelf) null else o.page?.image ?: o.image }
     LaunchedEffect(shown, Play.current?.key, Yield.coversFound, set.halftone) { Yield.backdrop(shown) }
+    LaunchedEffect(Yield.mood) { Glare.follow(Yield.mood) }
 
     CompositionLocalProvider(LocalOverscrollFactory provides remember(density, scope) { RubberFactory(scope, density) }) {
         val ground = rememberBehind()
@@ -80,7 +83,6 @@ fun Root() {
                 PlayerLayer()
             }
             CompositionLocalProvider(LocalBehind provides all) {
-                FlightLayer()
                 Sheets()
                 MenuLayer()
                 NoticePill()
@@ -90,25 +92,43 @@ fun Root() {
     BackHandler(Yield.menu == null && !Yield.player && (Yield.top != null || Yield.tab != Tab.Home)) { goBack() }
 }
 
+/** What the pages are doing right now: going over to another tab (`way`: to which side), into a page, or back out of it. */
+private class Turn { var tab = true; var back = false; var way = 1; var last: Place? = null }
+
 @Composable
 private fun Pages() {
     val holder = rememberSaveableStateHolder()
     val at = Place(Yield.tab, Yield.top, Yield.stacks[Yield.tab]!!.size)
-    AnimatedContent(at, Modifier.fillMaxSize(), transitionSpec = {
-        val (a, b) = initialState to targetState
-        if (a.tab != b.tab) {
-            val way = if (b.tab.ordinal > a.tab.ordinal) 1 else -1
-            ContentTransform(fadeIn(glide(300)) + slideInHorizontally(glide(380)) { it / 14 * way }, fadeOut(glide(140)) + slideOutHorizontally(glide(260)) { -it / 20 * way }, sizeTransform = null)
-        } else if (b.deep >= a.deep) ContentTransform(fadeIn(glide(320)) + slideInHorizontally(glide(420)) { it / 7 }, fadeOut(glide(240)) + scaleOut(glide(380), 0.96f), 1f, null)
-        else ContentTransform(fadeIn(glide(280)) + scaleIn(glide(380), 0.96f), fadeOut(glide(200)) + slideOutHorizontally(glide(380)) { it / 7 }, -1f, null)
-    }, contentKey = { it.key }, label = "pages") { p ->
-        holder.SaveableStateProvider(p.key) {
-            val o = p.open
-            if (o == null) when (p.tab) { Tab.Home -> HomeScreen(); Tab.Explore -> ExploreScreen(); Tab.Library -> LibraryScreen(); Tab.Search -> SearchScreen() }
-            else when (val v = o.view) {
-                is View.Shelf -> ShelfPage(v)
-                is View.Setting -> SettingsPage(v.page)
-                else -> PageScreen(o)
+    val turn = remember { Turn() }
+    turn.last.let { was -> if (was != at) { if (was != null) { turn.tab = was.tab != at.tab; turn.back = at.deep < was.deep; turn.way = if (at.tab.ordinal > was.tab.ordinal) 1 else -1 }; turn.last = at } }
+    // Each page moves by itself, not as a whole: the cover that flies to it, or from it, is behind its words but doesn't fade or slide with them.
+    AnimatedContent(at, Modifier.fillMaxSize(), transitionSpec = { ContentTransform(EnterTransition.None, ExitTransition.None, targetState.deep.toFloat(), null) }, contentKey = { it.key }, label = "pages") { p ->
+        val coming = transition.targetState == EnterExitState.Visible
+        val v by transition.animateFloat({ glide(if (coming) 340 else if (turn.tab) 170 else 260) }, label = "page") { if (it == EnterExitState.Visible) 1f else 0f }
+        // (It stays until its cover has landed.)
+        val stay by transition.animateFloat({ tween(if (!coming && turn.back && Flight.trip != null) Flight.LONG + 60 else 1) }, label = "stay") { if (it == EnterExitState.Visible) 1f else 0f }
+        val fly = rememberBehind(LocalGround.current)
+        Box(Modifier.fillMaxSize().graphicsLayer { stay }) {
+            // (What's made of glass on the page sees it as well.)
+            Box(Modifier.fillMaxSize().behind(fly)) { Flying(p.open) }
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                val q = 1 - v
+                if (q < 0.001f) return@graphicsLayer
+                alpha = v
+                val flies = Flight.trip != null
+                if (turn.tab) translationX = q * size.width / 16 * turn.way * if (coming) 1 else -1
+                else if (coming != turn.back) { if (flies) translationY = q * 22.dp.toPx() else translationX = q * size.width / 7 } // the page itself
+                else { val s = 1 - 0.04f * q; scaleX = s; scaleY = s } // the one under it
+            }) {
+                CompositionLocalProvider(LocalGround provides fly) { holder.SaveableStateProvider(p.key) {
+                    val o = p.open
+                    if (o == null) when (p.tab) { Tab.Home -> HomeScreen(); Tab.Explore -> ExploreScreen(); Tab.Library -> LibraryScreen(); Tab.Search -> SearchScreen() }
+                    else when (val page = o.view) {
+                        is View.Shelf -> ShelfPage(page)
+                        is View.Setting -> SettingsPage(page.page)
+                        else -> PageScreen(o)
+                    }
+                } }
             }
         }
     }

@@ -3,7 +3,11 @@
 
 package com.yesd3v.yieldmusic.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -62,14 +66,15 @@ fun HomeScreen() {
     val hidden = Yield.set.taste.hiddenRows
     val rows = Yield.home.sections.filter { it.title !in hidden }.toMutableList()
     Releases.row?.takeIf { it.title !in hidden }?.let { rows.add(minOf(1, rows.size), it) }
+    val a = rememberArrival(rows.isNotEmpty() || !Yield.homeBusy && Yield.ready)
     Page(again = Yield.tab == Tab.Home) {
         item(key = "top") { HomeTop() }
-        if (rows.isEmpty()) item(key = "none") {
-            if (Yield.homeBusy || !Yield.ready) Column { GhostSection(); GhostSection() }
-            else if (Yield.cutOff) Nothing(Icons.OFFLINE, t(if (Yield.set.offlineMode) "Offline mode" else "No internet"), t("Your mixes come back by themselves once you're connected. What's on this phone is in your Library."), button = t("Open Library")) { Yield.pick(Tab.Library) }
+        standIn(a) { Column { GhostSection(); GhostSection() } }
+        if (rows.isEmpty() && a.there) item(key = "none") {
+            if (Yield.cutOff) Nothing(Icons.OFFLINE, t(if (Yield.set.offlineMode) "Offline mode" else "No internet"), t("Your mixes come back by themselves once you're connected. What's on this phone is in your Library."), button = t("Open Library")) { Yield.pick(Tab.Library) }
             else Txt(t("Play or like a few songs (or import a playlist) and Home fills up with mixes and songs picked for you."), type(15f, 500, line = 1.45f), Modifier.padding(horizontal = Side, vertical = 26.dp), 6) { it.subtle }
         }
-        rows.forEachIndexed { i, s -> item(key = "$i ${s.title}") { SectionView(s, "home/$i ${s.title}") } }
+        rows.forEachIndexed { i, s -> item(key = "$i ${s.title}") { Box(Modifier.arriving(a)) { SectionView(s, "home/$i ${s.title}") } } }
     }
 }
 
@@ -114,13 +119,14 @@ fun ExploreScreen() {
     val e = Yield.explore
     LaunchedEffect(Unit) { Yield.loadExplore() }
     if (Yield.cutOff && e.rows.isEmpty()) return Box(Modifier.fillMaxSize(), Alignment.Center) { Nothing(Icons.OFFLINE, t(if (Yield.set.offlineMode) "Offline mode" else "No internet"), t("Explore comes back by itself once you're connected.")) }
-    val waiting = Yield.exploreBusy && e.rows.isEmpty()
+    val a = rememberArrival(e.rows.isNotEmpty() || Yield.exploreFailed)
+    val first = rememberArrival(e.spots.isNotEmpty() || a.there && !Yield.exploreBusy)
     Page(again = Yield.tab == Tab.Explore, start = topInset() + 4.dp) {
-        item(key = "spot") { if (e.spots.isNotEmpty()) Spotlight(e.spots) else if (waiting) GhostSpot() }
+        item(key = "spot") { Column { if (first.standing) Box(Modifier.leaving(first)) { GhostSpot() }; if (e.spots.isNotEmpty()) Box(Modifier.arriving(first)) { Spotlight(e.spots) } } }
         if (Yield.exploreFailed && e.rows.isEmpty()) item { Nothing(Icons.GLOBE, t("Explore couldn't be loaded right now."), "", button = t("Try again")) { Yield.loadExplore() } }
         else item(key = "hot") { WhatsHot() }
-        if (waiting) item { GhostSection() }
-        for ((i, s) in e.rows.withIndex()) item(key = "$i ${s.title}") { SectionView(s, "explore/$i ${s.title}") { Yield.moreTiles(Yield.exploreAsked, e.rows, i) { new -> Yield.putRow(s, new[0]) } } }
+        standIn(a) { GhostSection() }
+        for ((i, s) in e.rows.withIndex()) item(key = "$i ${s.title}") { Box(Modifier.arriving(a)) { SectionView(s, "explore/$i ${s.title}") { Yield.moreTiles(Yield.exploreAsked, e.rows, i) { new -> Yield.putRow(s, new[0]) } } } }
     }
 }
 
@@ -162,7 +168,7 @@ private fun Spotlight(spots: List<Spot>) {
                         translationX = if (depth == 0) drag * 0.35f else 0f
                         shadowElevation = 18.dp.toPx(); shape = RoundedCornerShape(18.dp); clip = false
                         ambientShadowColor = Color.Black; spotShadowColor = Color.Black
-                    }.tap(0.97f, spots[i].tile.title, held = { Yield.menu(spots[i].tile, it) }) { if (depth == 0) openTile(a.tile, key) else spotAt = i }) {
+                    }.tap(0.97f, spots[i].tile.title, held = { Yield.menu(spots[i].tile, it) }) { if (depth == 0) openTile(a.tile, key, 800) else spotAt = i }) {
                         Cover(spots[i].tile.image, RoundedCornerShape(18.dp), Modifier.fillMaxSize().spot(key, with(density) { 18.dp.toPx() }), 800)
                         if (d > 0.01f) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).drawBehind { drawRect(Color.Black.copy(alpha = d)) })
                     }
@@ -186,7 +192,7 @@ private fun Spotlight(spots: List<Spot>) {
                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { for (w in listOf(s.kind, s.out, s.style)) if (w.isNotEmpty()) Tag(w) }
                 val letters = s.tile.title.length
                 val size = when { letters <= 8 -> 50f; letters <= 13 -> 42f; letters <= 20 -> 35f; letters <= 32 -> 29f; letters <= 50 -> 25f; else -> 21f }
-                Txt(s.tile.title, type(size, 700, true, 1.16f, 1.1f), Modifier.padding(top = 10.dp).tap(0.98f, s.tile.title) { openTile(s.tile, "spot/${spots.indexOf(s)}") }, 2) { it.accent }
+                Txt(s.tile.title, type(size, 700, true, 1.16f, 1.1f), Modifier.padding(top = 10.dp).tap(0.98f, s.tile.title) { openTile(s.tile, "spot/${spots.indexOf(s)}", 800) }, 2) { it.accent }
                 Txt(s.tile.by, type(17f, 600), Modifier.padding(top = 4.dp).tap(0.97f, s.tile.by) { Yield.open(Credit(s.tile.by.substringBefore(',').trim())) }) { it.subtle }
                 Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill(t("Play"), Icons.PLAY, Modifier.width(140.dp), true) { Yield.play(s.tile) }
@@ -222,7 +228,9 @@ private fun WhatsHot() {
     Column(Modifier.fillMaxWidth().padding(top = 30.dp)) {
         Row(Modifier.padding(start = Side, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).tap(0.98f, t("What's hot")) { Yield.openHot() }, verticalAlignment = Alignment.CenterVertically) { Heading(t("What's hot"), Modifier.weight(1f, false), 22f); Ico(Icons.RIGHT, 18.dp, Modifier.padding(start = 4.dp, top = 2.dp)) { it.subtle } }
-            if (songs.isNotEmpty()) { GlassButton(Icons.PLAY, t("Play them all"), icon = 18.dp) { Play.all(songs, false) }; Spacer(Modifier.width(8.dp)); GlassButton(Icons.SHUFFLE, t("Shuffle play"), icon = 19.dp) { Play.all(songs, true) } }
+            // (They have their place before there's anything to play.)
+            val on by animateFloatAsState(if (songs.isNotEmpty()) 1f else 0f, glide(280), label = "hot buttons")
+            Row(Modifier.graphicsLayer { alpha = on }) { GlassButton(Icons.PLAY, t("Play them all"), icon = 18.dp) { Play.all(Yield.hot, false) }; Spacer(Modifier.width(8.dp)); GlassButton(Icons.SHUFFLE, t("Shuffle play"), icon = 19.dp) { Play.all(Yield.hot, true) } }
         }
         Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState(), overscrollEffect = rememberRubber()).padding(horizontal = Side), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (l in Yield.explore.lists) Chip(t(l.name), Yield.hotId == l.id) { Yield.loadHot(l.id) }
@@ -230,7 +238,10 @@ private fun WhatsHot() {
         Spacer(Modifier.height(10.dp))
         BoxWithConstraints(Modifier.fillMaxWidth().height(240.dp)) {
             val w = maxWidth * 0.86f
-            if (Yield.hotBusy) GhostRows(4) else if (songs.isEmpty()) Txt(t("This list couldn't be loaded right now."), type(14.5f, 500), Modifier.padding(Side)) { it.subtle } else androidx.compose.runtime.key(Yield.hotId) { SongShelf(songs, w = w) }
+            // One list goes over into the next.
+            AnimatedContent(if (Yield.hotBusy) null else Yield.hotId to songs, transitionSpec = { ContentTransform(fadeIn(glide(320)), fadeOut(glide(200))) }, contentKey = { it?.first }, label = "hot") { l ->
+                if (l == null) GhostRows(4) else if (l.second.isEmpty()) Txt(t("This list couldn't be loaded right now."), type(14.5f, 500), Modifier.padding(Side)) { it.subtle } else SongShelf(l.second, w = w)
+            }
         }
     }
 }

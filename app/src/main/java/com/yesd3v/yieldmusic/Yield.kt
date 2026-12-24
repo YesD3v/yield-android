@@ -78,8 +78,9 @@ class Open(val view: View) {
     /** The picture and the name of what was tapped to get here: they're there before the page is. */
     var image by mutableStateOf<String?>(null)
     var name by mutableStateOf("")
-    /** Which cover it came out of, so it can fly from there to its place, and back. */
+    /** Which cover it came out of and how that looked, so it can fly from there to its place, and back. */
     var from: String? = null
+    var look: com.yesd3v.yieldmusic.ui.Flight.Look? = null
     val number = Yield.number()
     val asked = HashSet<String>()
 
@@ -244,7 +245,7 @@ object Yield {
 
     /** What couldn't be had without the internet is fetched now. */
     private fun missed() {
-        if (cutOff) return
+        if (cutOff || !ready) return // (what's kept isn't read yet: it's all asked for right after that)
         for (s in stacks.values) s.lastOrNull()?.takeIf { it.error != null }?.let(::load)
         if (tab == Tab.Explore) loadExplore()
         if (home.sections.isEmpty()) buildHome()
@@ -698,8 +699,8 @@ object Yield {
     // ---------------------------------------------------------------- Home and Explore
 
     fun buildHome(seed: Long = Store.today) {
-        if (homeBusy) return
-        if (cutOff) return
+        // Made from the library, so not before that's there: it would come out empty, and be kept like that.
+        if (homeBusy || cutOff || !ready) return
         homeBusy = true
         val (h, l, r) = Triple(heard, liked, set.taste)
         val library = playlists.flatMap { it.tracks } + imported.values.flatten()
