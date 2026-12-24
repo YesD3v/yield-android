@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
+
+package com.yesd3v.yieldmusic.ui
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Yield
+import com.yesd3v.yieldmusic.data.t
+import com.yesd3v.yieldmusic.look.Icons
+import com.yesd3v.yieldmusic.look.fade
+import com.yesd3v.yieldmusic.play.Play
+
+@Composable fun topInset() = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+@Composable fun bottomInset() = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+/** How much room the bar at the bottom takes. */
+@Composable fun barRoom(): Dp = bottomInset() + TABS + (if (Play.current != null) MINI else 0.dp) + 18.dp
+
+/**
+ * A page that scrolls: it goes along with the finger past its ends, has its own scrollbar, and fades out under the status bar. `top` is
+ * whether its first row starts at the very top of the screen (a big cover does).
+ */
+@Composable
+fun Page(state: LazyListState = rememberLazyListState(), start: Dp = topInset() + 10.dp, fade: Boolean = true, over: (@Composable BoxScope.(Rubber) -> Unit)? = null, again: Boolean = false, content: LazyListScope.() -> Unit) {
+    val rubber = rememberRubber()
+    val end = barRoom()
+    val inset = topInset()
+    if (again) LaunchedEffect(Yield.upAgain) { if (Yield.upAgain > 0) state.animateScrollToItem(0) }
+    val behind = rememberBehind(LocalGround.current)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn((if (over != null) Modifier.behind(behind) else Modifier).then(if (fade) Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            val h = inset.toPx()
+            drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Black.copy(alpha = 0.25f), 1f to Color.Black, startY = 0f, endY = h + 14.dp.toPx()), size = Size(size.width, h + 14.dp.toPx()), blendMode = BlendMode.DstIn)
+        } else Modifier.fillMaxSize()), state, PaddingValues(top = start, bottom = end), overscrollEffect = rubber, content = content)
+        Scrollbar(state, rubber, inset + 52.dp, end)
+        if (over != null) androidx.compose.runtime.CompositionLocalProvider(LocalBehind provides behind) { over(rubber) }
+    }
+}
+
+/** What floats over the top of a page: back at the left, its own buttons at the right, and its name in between once that's scrolled away. */
+@Composable
+fun BoxScope.TopBar(title: String, shown: Boolean, back: Boolean = true, buttons: @Composable RowScope.() -> Unit = {}) {
+    val v by animateFloatAsState(if (shown) 1f else 0f, glide(220), label = "bar")
+    val inset = topInset()
+    val colors = LocalColors.current
+    Box(Modifier.fillMaxWidth().height(inset + 58.dp).align(Alignment.TopCenter)) {
+        if (v > 0.01f) Box(Modifier.fillMaxSize().frost(androidx.compose.ui.graphics.RectangleShape, { it.bar }, solid = { ground(it).copy(alpha = 0.97f) }, shown = { v }, line = false).drawBehind { drawRect(colors.p.divider.fade(v), Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) })
+        Row(Modifier.fillMaxWidth().padding(top = inset + 7.dp, start = 14.dp, end = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (back) RoundButton(Icons.BACK, t("Back")) { goBack() }
+            Txt(title, type(16.5f, 700, align = if (back) TextAlign.Center else TextAlign.Start), Modifier.weight(1f).graphicsLayer { alpha = v; translationY = (1 - v) * 10.dp.toPx() })
+            buttons()
+        }
+    }
+}
+
+/** A quiet button that floats over a page: a little frosted, so it can be read on any cover. */
+@Composable
+fun RoundButton(i: com.yesd3v.yieldmusic.look.Icon, label: String, modifier: Modifier = Modifier, w: Dp = 44.dp, act: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    val colors = LocalColors.current
+    Box(modifier.size(w, 42.dp).tap(0.9f, label, act = act).frost(shape, { Color.Transparent }, 14.dp, solid = { ground(it).copy(alpha = 0.72f) }, line = false).drawBehind { quiet(colors.p, 14.dp.toPx(), if (colors.p.glass) 1f else 0.55f) }, Alignment.Center) { Morph(i, 21.dp) { it.quietInk } }
+}

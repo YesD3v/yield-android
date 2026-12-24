@@ -1,0 +1,635 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
+
+package com.yesd3v.yieldmusic.play
+
+import android.content.ComponentName
+import androidx.annotation.OptIn
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.yesd3v.yieldmusic.Yield
+import com.yesd3v.yieldmusic.data.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.random.Random
+
+enum class Repeat { Off, All, One }
+
+/** What was set for one song only. */
+data class SongPref(val title: String, val artist: String, val sound: Sound? = null, /** How much later its lyrics show, in milliseconds. */ val shift: Int = 0, val from: String? = null) {
+    fun json() = obj("Title" to title, "Artist" to artist, "Sound" to sound?.json(), "LyricsShift" to shift, "LyricsFrom" to from)
+    val empty get() = sound == null && shift == 0 && from == null
+    companion object { fun read(j: Json) = SongPref(j["Title"].str ?: "", j["Artist"].str ?: "", j["Sound"].takeIf { !it.isNull }?.let(Sound::read), j["LyricsShift"].int ?: 0, j["LyricsFrom"].str) }
+}
+
+/** The queue, and what's playing. */
+@Stable
+@OptIn(UnstableApi::class)
+object Play : Engine.Listener {
+    /** The list that plays, the order it does in, and how far along that is. */
+    private var list = ArrayList<Track>()
+    private var order = ArrayList<Int>()
+    private var at = -1
+    /** What was queued by hand: it goes first. */
+    private var queued = ArrayList<Track>()
+    private var before = ArrayList<Track>()
+    /** Songs smart shuffle mixed in. */
+    private var picks = HashSet<String>()
+    /** From here on, the list's songs were found for you. */
+    private var pickedFrom = Int.MAX_VALUE
+    private var exhausted = false
+    private var finding: Job? = null
+    private var wanted = false
+    private var failures = 0
+    private var tries = 0
+    private var again = false
+    private var heardOne: Track? = null
+    private var resumeAt = 0.0
+    private var loaded = false
+
+    var current by mutableStateOf<Track?>(null)
+        private set
+    var playing by mutableStateOf(false)
+        private set
+    /** It's being fetched. */
+    var busy by mutableStateOf(false)
+        private set
+    var length by mutableStateOf(0.0)
+        private set
+    var shuffle by mutableStateOf(false)
+        private set
+    var smart by mutableStateOf(false)
+        private set
+    var repeat by mutableStateOf(Repeat.Off)
+        private set
+    /** Goes up whenever what comes next changes. */
+    var version by mutableIntStateOf(0)
+        private set
+    /** Songs like the playing one are being looked for, for after it. */
+    var looking by mutableStateOf(false)
+        private set
+    var sleepAt by mutableStateOf<Long?>(null)
+        private set
+    /** Pause when this song is over. */
+    var sleepAfter by mutableStateOf(false)
+
+    private var prefs by mutableStateOf<Map<String, SongPref>>(emptyMap())
+    val pref get() = current?.let { prefs[it.key] }
+
+    private var controller: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+
+    /** Opens the player and the service that keeps it going in the background. */
+    private fun wake() {
+        if (!Engine.ready) { Engine.open(Yield.context); Engine.listener = this; sound() }
+        if (controller == null) controller = MediaController.Builder(Yield.context, SessionToken(Yield.context, ComponentName(Yield.context, PlaybackService::class.java))).buildAsync()
+    }
+    /** The service was stopped (Yield was swiped away). */
+    fun asleep() { controller?.let { MediaController.releaseFuture(it) }; controller = null }
+
+    val position: Double get() = if (Engine.ready && loaded) Engine.position else resumeAt
+    val buffered: Double get() = if (Engine.ready && loaded) Engine.player.bufferedPosition / 1000.0 else 0.0
+
+    // ---------------------------------------------------------------- starting something
+
+    /** Starts a list of songs; null lets shuffle pick the first. `picked`: it was found for you. */
+    fun list(songs: List<Track>, from: Int?, picked: Boolean) {
+        if (songs.isEmpty()) return
+        list = ArrayList(songs)
+        queued.clear()
+        picks.clear()
+        pickedFrom = if (picked) 1 else Int.MAX_VALUE
+        exhausted = false
+        val first = from?.coerceAtMost(list.size - 1) ?: if (shuffle) fresh(list.indices.toList())[0] else 0
+        arrange(first)
+        start(list[first], 0.0, false)
+        if (smart && shuffle && !picked) mixIn()
+    }
+
+    /** A song in a list was tapped: what that does is up to Settings. */
+    fun tapped(songs: List<Track>, at: Int) {
+        val s = songs.getOrNull(at) ?: return
+        when (Yield.set.tapSong) { "only" -> list(listOf(s), 0, true); "next" -> queue(listOf(s), true); "queue" -> queue(listOf(s), false); else -> list(songs, at, false) }
+    }
+
+    fun all(songs: List<Track>, shuffled: Boolean) {
+        if (shuffled) shuffle = true else if (shuffle && !smart) shuffle = false
+        list(songs, if (shuffle) null else 0, false)
+    }
+
+    private fun arrange(first: Int) {
+        order = ArrayList(list.indices.toList())
+        if (!shuffle) { at = first; return }
+        order = ArrayList(fresh(order.filter { it != first }))
+        order.add(0, first)
+        at = 0
+    }
+
+    /** Shuffle that remembers: every song gets a random draw plus a head start for how long ago it was last heard, so a big playlist doesn't keep repeating the same ones. */
+    private fun fresh(which: List<Int>): List<Int> {
+        val seen = HashMap<String, Int>()
+        if (Yield.set.taste.freshShuffle) (before.map { it.key } + Yield.heard.filter { it.seconds >= 10 }.map { it.key }).forEachIndexed { n, k -> seen.putIfAbsent(k, n) }
+        val span = (seen.values.maxOrNull() ?: 0) + 1.0
+        return which.map { i -> (seen[list[i].key]?.let { it / span } ?: 1.0) + Random.nextDouble() * 0.6 to i }.sortedByDescending { it.first }.map { it.second }
+    }
+
+    fun start(t: Track, from: Double, paused: Boolean) {
+        record()
+        wake()
+        Engine.play(t, from, paused)
+        took(t, from)
+    }
+
+    /** Another song is the one that plays now. */
+    private fun took(t: Track, from: Double) {
+        finding?.cancel()
+        finding = null
+        wanted = false
+        looking = false
+        current?.takeIf { it !== t }?.let { c -> before.removeAll { it.key == c.key }; before.add(0, c); while (before.size > 50) before.removeAt(before.size - 1); again = false }
+        current = t
+        heardOne = t
+        loaded = true
+        resumeAt = from
+        length = t.duration
+        busy = !Engine.player.isPlaying && Engine.player.playWhenReady
+        songSound()
+        version++
+        LyricsNow.load(t, t.duration)
+        saveSoon()
+        next()
+        if (endsHere()) findMore()
+    }
+
+    /** What comes after this one is handed to the player, so it starts without a gap; its download starts a little later. */
+    private fun next() {
+        if (!Engine.ready || !loaded) return
+        val n = peek()
+        val c = current
+        Yield.scope
+        nextJob?.cancel()
+        if (n != null) Yt.warm(n)
+        nextJob = Yield.later(1200) {
+            if (repeat == Repeat.One) Engine.next(c) else Engine.next(peek())
+            Yield.work({ Yt.nowPlaying(listOfNotNull(c, n).mapNotNull(Yt::known)); c?.let { s -> Yt.known(s)?.takeIf { s.localPath == null }?.let { Cache.remember(it, s) } } }) {}
+        }
+    }
+    private var nextJob: Job? = null
+
+    // ---------------------------------------------------------------- the queue
+
+    private fun changed() { version++; saveSoon(); next() }
+
+    class Coming(val song: Track, val queued: Boolean, val at: Int)
+    /** What's coming: first what you queued, then the list. */
+    fun coming(max: Int = Int.MAX_VALUE): List<Coming> {
+        version
+        val out = ArrayList<Coming>()
+        queued.forEachIndexed { i, s -> out += Coming(s, true, i) }
+        for (p in at + 1 until order.size) { if (out.size >= max) break; out += Coming(list[order[p]], false, p) }
+        return out.take(max)
+    }
+    val history: List<Track> get() { version; return before }
+    /** Whether what comes next was found for you, rather than in a list you played. */
+    fun isFound(c: Coming) = !c.queued && order.getOrElse(c.at) { 0 } >= pickedFrom
+    fun isPick(t: Track) = t.key in picks
+    private val comingCount get() = queued.size + (order.size - at - 1).coerceAtLeast(0)
+
+    private fun peek(): Track? = queued.firstOrNull() ?: (order.getOrNull(at + 1) ?: if (repeat == Repeat.All) order.firstOrNull() else null)?.let { list[it] }
+
+    fun queue(songs: List<Track>, next: Boolean) {
+        if (songs.isEmpty()) return
+        val what = if (songs.size == 1) "“${songs[0].title}”" else tf("{0} songs", songs.size)
+        if (next) queued.addAll(0, songs) else queued.addAll(songs)
+        Yield.done(tf(if (next) "{0} plays next" else "Queued {0}", what))
+        if (current == null) skip(true) else changed()
+    }
+
+    fun play(c: Coming) {
+        if (c.queued) { if (c.at >= queued.size) return; start(queued.removeAt(c.at), 0.0, false) } else { val i = order.getOrNull(c.at) ?: return; at = c.at; start(list[i], 0.0, false) }
+    }
+
+    fun takeOut(c: Coming) {
+        if (c.queued) {
+            if (c.at >= queued.size) return
+            val s = queued.removeAt(c.at)
+            changed()
+            Yield.offer(tf("“{0}” is out of the queue. Undo?", s.title)) { queued.add(c.at.coerceAtMost(queued.size), s); changed() }
+        } else {
+            if (c.at <= at || c.at >= order.size) return
+            val i = order.removeAt(c.at)
+            val of = list
+            changed()
+            Yield.offer(tf("“{0}” is out of the queue. Undo?", list[i].title)) { if (list === of) { order.add(c.at.coerceIn(at + 1, order.size), i); changed() } }
+        }
+    }
+
+    /** Moves a row of what's coming. Everything up to the last song you queued becomes your queue; the list's songs after that stay the list's, in their new order. */
+    fun move(from: Int, to: Int) {
+        val shown = coming().toMutableList()
+        if (from !in shown.indices || to !in shown.indices || from == to) return
+        shown.add(to, shown.removeAt(from))
+        val last = shown.indexOfLast { it.queued } + 1
+        val rest = shown.drop(last).map { order[it.at] }
+        val mine = shown.take(last).map { it.song }
+        while (order.size > at + 1) order.removeAt(order.size - 1)
+        order.addAll(rest)
+        queued = ArrayList(mine)
+        changed()
+    }
+
+    /** Songs turned down leave the queue too, if they were picked and not chosen by you. */
+    fun dropTurnedDown(r: Not.Rules) {
+        val ahead = at + 1
+        if (ahead >= order.size) return
+        val stay = order.drop(ahead).filter { i -> i < pickedFrom && !isPick(list[i]) || !r.song(list[i]) }
+        if (stay.size == order.size - ahead) return
+        order = ArrayList(order.take(ahead) + stay)
+        changed()
+    }
+
+    fun clear() {
+        val (q, rest, of) = Triple(queued, order.drop(at + 1), list)
+        queued = ArrayList()
+        order = ArrayList(order.take(at + 1))
+        changed()
+        Yield.offer(t("The queue is empty. Undo?")) { queued = q; if (list === of) order.addAll(rest); changed() }
+    }
+
+    /** Off, shuffle, smart shuffle (songs like the list's mixed in), off again. */
+    fun toggleShuffle() {
+        if (shuffle && !smart && Yield.set.taste.smartShuffle) {
+            smart = true
+            Yield.done(t("Smart shuffle: songs like these are mixed in"))
+            mixIn()
+            return shown()
+        }
+        val now = order.getOrNull(at.coerceAtLeast(0))?.let { list[it] }
+        if (smart) {
+            smart = false
+            if (picks.isNotEmpty()) { val p = picks; picks = HashSet(); list = ArrayList(list.filter { it.key !in p || it.key == now?.key }) }
+        }
+        shuffle = !shuffle
+        if (list.isNotEmpty()) arrange(list.indexOfFirst { it.key == now?.key }.coerceAtLeast(0))
+        changed()
+        shown()
+    }
+
+    /** One in a few songs to come is one like the list's own. */
+    private fun mixIn() {
+        val seeds = list.filter { it.localPath == null }.shuffled().take(4)
+        val of = list
+        val known = list.mapTo(HashSet()) { squash(cleanTitle(it.title)) }
+        val rules = Yield.set.taste
+        Yield.work({ seeds.flatMap { s -> runCatching { Ytm.radio(Yt.videoId(s), null, 40) }.getOrDefault(emptyList()) }.filter { squash(cleanTitle(it.title)) !in known && rules.allows(it) }.distinctBy { it.key }.shuffled() }) { r ->
+            val found = r.getOrDefault(emptyList()).iterator()
+            if (!smart || list !== of || !found.hasNext()) return@work
+            val ahead = order.drop(at + 1)
+            order = ArrayList(order.take(at + 1))
+            val every = rules.smartEvery.coerceIn(2, 4)
+            ahead.forEachIndexed { n, i ->
+                if (n % every == every - 1 && found.hasNext()) { val s = found.next(); picks += s.key; list += s; order += list.size - 1 }
+                order += i
+            }
+            changed()
+        }
+    }
+
+    fun cycleRepeat() {
+        repeat = when (repeat) { Repeat.Off -> Repeat.All; Repeat.All -> Repeat.One; Repeat.One -> Repeat.Off }
+        changed()
+        shown()
+    }
+
+    // ---------------------------------------------------------------- on to the next
+
+    /** Whether nothing comes after the playing song, so songs like it are wanted. */
+    private fun endsHere() = Yield.set.taste.keepPlaying && !exhausted && repeat == Repeat.Off && comingCount == 0 && !Yield.cutOff
+
+    fun skip(byHand: Boolean) {
+        if (sleepAfter && !byHand) { sleepAfter = false; stopHere(); return }
+        if (queued.isNotEmpty()) return start(queued.removeAt(0), 0.0, false)
+        if (order.isEmpty()) return
+        if (at + 1 < order.size) at++
+        else if (repeat == Repeat.All) at = 0
+        else if (Yield.set.taste.keepPlaying && !exhausted && !Yield.cutOff) { wanted = true; busy = true; if (finding == null) findMore(); return }
+        else if (byHand) at = 0
+        else return stopHere()
+        start(list[order[at]], 0.0, false)
+    }
+
+    private fun stopHere() { resumeAt = 0.0; loaded = false; if (Engine.ready) Engine.stop(); busy = false; playing = false; shown() }
+
+    /** Finds songs like the playing one, for after it. */
+    private fun findMore() {
+        val s = current ?: return
+        looking = true
+        val known = (list + before + s).mapTo(HashSet()) { squash(cleanTitle(it.title)) }
+        val rules = Yield.set.taste
+        finding = Yield.work({ Ytm.radio(Yt.videoId(s), null, 60).drop(1).filter { rules.allows(it) && squash(cleanTitle(it.title)) !in known } }) { r ->
+            looking = false
+            finding = null
+            val found = r.getOrDefault(emptyList())
+            exhausted = found.isEmpty()
+            pickedFrom = minOf(pickedFrom, list.size)
+            for (f in found) { list += f; order += list.size - 1 }
+            if (wanted) { wanted = false; skip(false) } else changed()
+        }
+    }
+
+    fun previous() {
+        if (position > 3 || order.isEmpty()) return seek(0.0)
+        at = if (at > 0) at - 1 else order.size - 1
+        start(list[order[at]], 0.0, false)
+    }
+
+    fun toggle() {
+        val c = current ?: return
+        if (!loaded || !Engine.ready || Engine.player.mediaItemCount == 0 || Engine.player.playerError != null) return start(c, resumeAt, false)
+        wake()
+        Engine.player.playWhenReady = !Engine.player.playWhenReady
+        saveSoon()
+    }
+    fun pause() { if (Engine.ready) Engine.player.pause() }
+
+    fun seek(to: Double) {
+        if (!loaded || !Engine.ready) resumeAt = to.coerceAtLeast(0.0) else Engine.player.seekTo((to * 1000).toLong().coerceAtLeast(0))
+        saveSoon()
+    }
+
+    fun radio(s: Track) {
+        val n = Yield.working(tf("Starting a radio from “{0}”", s.title))
+        val rules = Yield.set.taste
+        Yield.work({ val id = Yt.videoId(s); listOf(s) + Ytm.radio(id, null, 100).filter { it.youtubeId != id && rules.allows(it) } }) { r -> Yield.drop(n); r.onSuccess { list(it, 0, true) }.onFailure { Yield.fail(t("Couldn't start the radio"), it) } }
+    }
+    fun artistMix(r: Pair<String?, String?>) = Yield.work({ Ytm.radio(r.first, r.second, 100) }) { g -> g.onSuccess { list(it, 0, true) }.onFailure { Yield.fail(t("Couldn't start the radio"), it) } }
+
+    // ---------------------------------------------------------------- what the player says
+
+    override fun onState() {
+        val p = Engine.player
+        playing = p.isPlaying
+        busy = p.playWhenReady && !p.isPlaying && loaded && p.playerError == null && p.playbackState != androidx.media3.common.Player.STATE_ENDED
+        if (playing) { failures = 0; tries = 0; keepPlace() }
+        if (!playing) saveSoon()
+        shown()
+    }
+
+    override fun onLength(seconds: Double) {
+        if (seconds > 1) length = seconds
+        current?.let { LyricsNow.load(it, seconds) }
+    }
+
+    /** The next song took over by itself. */
+    override fun onNext() {
+        record(whole = true)
+        if (repeat == Repeat.One) { Engine.tidy(); current?.let { took(it, 0.0) }; return }
+        val t = Engine.player.currentMediaItem?.let { Engine.songs[it.mediaId] } ?: return
+        if (sleepAfter) { sleepAfter = false; pause() }
+        if (queued.firstOrNull()?.key == t.key) queued.removeAt(0) else if (at + 1 < order.size) at++ else at = 0
+        Engine.tidy()
+        took(t, 0.0)
+    }
+
+    override fun onEnded() {
+        record(whole = true)
+        val c = current
+        if (repeat == Repeat.One && c != null) start(c, 0.0, false) else skip(false)
+    }
+
+    override fun onTrouble(e: Throwable) {
+        val s = current ?: return
+        Store.log("play: ${s.title}: ${e.message}")
+        val at = position
+        if (e is Trouble.Down || Yield.cutOff) {
+            // Every other song from the internet would fail the same way. This one is tried a few times, then it's on to what's on this phone.
+            Net.doubt()
+            tries++
+            if (tries > 3 || Net.offline) { tries = 0; return goOnHere() }
+            val n = Yield.working(tf("No internet, trying again ({0} of {1})", tries, 3))
+            Yield.later(1200L * tries) { Yield.drop(n); if (current === s) start(s, at, false) }
+            return
+        }
+        // This one is over: it's the next that didn't come. That one gets a try of its own.
+        if (length > 0 && at > length - 1.5) { record(whole = true); return skip(false) }
+        // It broke off in the middle: fetched again and continued from there, once.
+        if (!again && at > 1) { again = true; return start(s, at, false) }
+        failures++
+        if (failures >= 5) { failures = 0; busy = false; return Yield.fail(t("5 songs in a row couldn't be fetched, so playback stopped"), e) }
+        Yield.fail(tf("Couldn't fetch “{0}”", s.title), e)
+        Yield.later(800) { if (current === s) skip(false) }
+    }
+
+    private var stranded = false
+    /** Without the internet: on with what's on this phone, and if that's nothing, everything stops. */
+    private fun goOnHere() {
+        val q = queued.indexOfFirst(Yield::isHere)
+        val o = (at + 1 until order.size).firstOrNull { Yield.isHere(list[order[it]]) }
+        stranded = true
+        if (q >= 0) { Yield.tell(t("No internet, so on to songs that are on this phone")); return start(queued.removeAt(q), 0.0, false) }
+        if (o != null) { at = o; Yield.tell(t("No internet, so on to songs that are on this phone")); return start(list[order[o]], 0.0, false) }
+        busy = false
+        Yield.fail(t("No internet, and nothing else in the queue is on this phone. Paused"))
+    }
+    fun missed() { if (stranded) { stranded = false; Yield.done(t("Back online")) }; LyricsNow.missed() }
+
+    // ---------------------------------------------------------------- sound
+
+    /** The sound this song has: its own, or the one for every song. */
+    val ownSound get() = pref?.sound
+    fun sound() {
+        if (!Engine.ready) return
+        val s = Yield.set
+        Engine.setFx((ownSound?.let { s.copy(sound = it) } ?: s).fx)
+        Engine.player.setHandleAudioBecomingNoisy(s.pauseOnUnplug)
+    }
+    private fun songSound() {
+        sound()
+        val c = current ?: return
+        Engine.effects.lufs = Yt.loudnessOf(c)
+        if (Engine.effects.lufs == null) Yield.later(1500) { if (current === c) Engine.effects.lufs = Yt.loudnessOf(c) }
+    }
+    fun change(f: Sound.() -> Sound) {
+        val own = ownSound
+        if (own != null) { pref { it.copy(sound = own.f()) }; sound() } else Yield.change { copy(sound = sound.f()) }
+    }
+    val soundNow get() = ownSound ?: Yield.set.sound
+    fun ownSound(on: Boolean) { pref { it.copy(sound = if (on) Yield.set.sound else null) }; sound() }
+
+    fun pref(f: (SongPref) -> SongPref) {
+        val c = current ?: return
+        val new = f(prefs[c.key] ?: SongPref(c.title, c.artist))
+        prefs = if (new.empty) prefs - c.key else prefs + (c.key to new)
+        Store.save("songs.json") { prefs.mapValues { it.value.json() } }
+    }
+
+    // ---------------------------------------------------------------- sleep
+
+    private var sleepJob: Job? = null
+    fun sleep(minutes: Int?) {
+        sleepJob?.cancel()
+        sleepAt = minutes?.let { System.currentTimeMillis() + it * 60_000L }
+        if (minutes != null) sleepJob = Yield.later(minutes * 60_000L) { sleepAt = null; pause(); Yield.tell(t("Sleep timer: paused")) }
+    }
+
+    // ---------------------------------------------------------------- what was listened to, and where it stood
+
+    private fun record(whole: Boolean = false) {
+        val s = heardOne ?: return
+        heardOne = null
+        val p = if (whole) length else position
+        if (p < 1) return
+        val part = if (length > 0) (p / length).coerceIn(0.0, 1.0) else 0.0
+        Yield.heard = (listOf(Listen(s.key, s.spotifyId, s.title, s.artist, Links.cover(s), Store.now(), part, Math.round(p).toDouble())) + Yield.heard).take(2000)
+        Store.save("listening.json") { Yield.heard.map { it.json() } }
+        Stats.add(s, p, part)
+    }
+
+    /** Where the song is, is remembered every few seconds, so it goes on from there whatever happens. */
+    private var placing: Job? = null
+    private fun keepPlace() { if (placing?.isActive != true) placing = Yield.scope.launch { while (true) { kotlinx.coroutines.delay(12_000); if (!playing) break; save() } } }
+
+    private var saving: Job? = null
+    private fun saveSoon() { if (saving?.isActive != true) saving = Yield.later(1500) { save() } }
+    fun save() {
+        val c = current ?: return
+        val (l, o, a, q, b) = listOf(list.toList(), order.toList(), at, queued.toList(), before.toList())
+        val (pos, sh, sm, re, pk) = listOf(position, shuffle, smart, repeat.ordinal, list.indices.filter { list[it].key in picks })
+        @Suppress("UNCHECKED_CAST")
+        Store.save("session.json") {
+            obj("Context" to (l as List<Track>).map { it.json() }, "Order" to o, "OrderPos" to a, "UpNext" to (q as List<Track>).map { it.json() }, "History" to (b as List<Track>).map { it.json() }, "Current" to c.json(),
+                "PositionSeconds" to pos, "Shuffle" to sh, "SmartShuffle" to sm, "Picks" to pk, "Repeat" to re)
+        }
+    }
+
+    fun restore(j: Json) {
+        prefs = Store.load("songs.json").map.mapValues { SongPref.read(Json(it.value)) }
+        val c = j["Current"].takeIf { !it.isNull }?.let(Track::read) ?: return
+        list = ArrayList(Track.list(j["Context"]))
+        val o = j["Order"].list.mapNotNull { it.int }
+        order = ArrayList(if (o.all { it in list.indices }) o else list.indices.toList())
+        at = (j["OrderPos"].int ?: 0).coerceIn(-1, order.size - 1)
+        queued = ArrayList(Track.list(j["UpNext"]))
+        before = ArrayList(Track.list(j["History"]))
+        picks = j["Picks"].list.mapNotNullTo(HashSet()) { list.getOrNull(it.int ?: -1)?.key }
+        shuffle = j["Shuffle"].bool ?: false
+        smart = shuffle && j["SmartShuffle"].bool ?: false
+        repeat = Repeat.entries[(j["Repeat"].int ?: 0).coerceIn(0, 2)]
+        resumeAt = j["PositionSeconds"].num ?: 0.0
+        length = c.duration
+        current = c
+        version++
+        LyricsNow.load(c, c.duration)
+        Yt.warm(c, whole = true) // so pressing play starts at once
+    }
+
+    /** The lock screen shows what changed. */
+    fun shown() { PlaybackService.refresh() }
+}
+
+/** How much was listened to. */
+object Stats {
+    var since by mutableStateOf("")
+        private set
+    var seconds by mutableStateOf(0.0)
+        private set
+    var plays by mutableStateOf(0L)
+        private set
+    private val songs = HashSet<String>()
+    val songCount get() = songs.size
+    private var open = false
+    private fun open() {
+        if (open) return
+        open = true
+        val j = Store.load("listening-stats.json")
+        since = j["Since"].str ?: ""; seconds = j["Seconds"].num ?: 0.0; plays = j["Plays"].long ?: 0
+        j["Songs"].list.mapNotNullTo(songs) { it.str }
+    }
+    fun look() = open()
+    fun add(t: Track, at: Double, part: Double) {
+        open()
+        if (since.isEmpty()) since = Store.now()
+        seconds += at
+        if (at >= 30 || part >= 0.5) { plays++; songs += t.key }
+        val s = songs.toList()
+        Store.save("listening-stats.json") { obj("Since" to since, "Seconds" to seconds, "Plays" to plays, "Songs" to s) }
+    }
+}
+
+/** The lyrics of what's playing. */
+@Stable
+object LyricsNow {
+    var all by mutableStateOf<List<Lyrics>>(emptyList())
+        private set
+    var pick by mutableIntStateOf(0)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var translated by mutableStateOf<List<String>>(emptyList())
+        private set
+    private var of = ""
+    private var ofLength = 0.0
+    private var down = false
+    private var job: Job? = null
+
+    val now get() = all.getOrNull(pick)
+    val lines get() = now?.lines ?: emptyList()
+
+    fun load(t: Track, length: Double) {
+        if (of == t.key && (length < 1 || kotlin.math.abs(ofLength - length) <= 1) && !down) return
+        val same = of == t.key
+        of = t.key
+        ofLength = length
+        job?.cancel()
+        if (!same) { all = emptyList(); pick = 0; translated = emptyList() }
+        if (length < 1) { busy = true; return } // (how long it is comes with the song)
+        busy = all.isEmpty()
+        down = false
+        val mine = t.localPath != null || Offline.has(t.key)
+        job = Yield.work({
+            val video = if (Net.gone) Yt.known(t) else runCatching { Yt.videoId(t) }.getOrNull()
+            if (mine) LyricsFinder.kept(t)?.let { return@work it }
+            LyricsFinder.fetch(t, length, video) { first -> Yield.scope.launchIf({ of == t.key && all.isEmpty() }) { all = listOf(first); busy = false } }.also { if (mine) LyricsFinder.keep(t, it) }
+        }) { r ->
+            if (of != t.key) return@work
+            busy = false
+            r.onSuccess { if (it.isNotEmpty() || all.isEmpty()) { all = it; choose(); translate() } }.onFailure { down = it is Trouble.Down; if (down) Net.doubt() else of = ""; Store.log("lyrics: ${it.message}") }
+        }
+    }
+    private fun kotlinx.coroutines.CoroutineScope.launchIf(still: () -> Boolean, act: () -> Unit) = Engine.post { if (still()) act() }
+
+    fun missed() { if (down) Play.current?.let { load(it, Play.length) } }
+
+    /** Which of the lyrics found show: this song's own choice, else the place Settings says to look first. */
+    private fun choose() { val want = Play.pref?.from ?: Yield.set.lyricsFirst; pick = all.indexOfFirst { it.source == want }.coerceAtLeast(0) }
+    fun choose(at: Int) { pick = at; Play.pref { it.copy(from = all.getOrNull(at)?.source) }; translate() }
+
+    val shift get() = (Play.pref?.shift ?: 0) / 1000.0
+    fun shift(by: Double) = Play.pref { it.copy(shift = if (by == 0.0) 0 else it.shift + Math.round(by * 1000).toInt()) }
+
+    var translating by mutableStateOf(false)
+        private set
+    /** `asked`: somebody just switched it on, so they're told when there's nothing to translate. */
+    fun translate(asked: Boolean = false) {
+        translated = emptyList()
+        translating = false
+        if (!Yield.set.translateLyrics) return
+        val texts = lines.map { it.text }
+        if (texts.isEmpty()) return
+        val (key, p, to) = Triple(of, pick, Yield.set.translateTo)
+        translating = true
+        Yield.work({ LyricsFinder.translate(texts, to) }) { r ->
+            if (of != key || pick != p) return@work
+            translating = false
+            translated = r.getOrDefault(emptyList()).mapIndexed { i, s -> if (squash(s) == squash(texts.getOrElse(i) { "" })) "" else s }
+            if (!asked) return@work
+            val language = Lang.all.firstOrNull { it.first == to }?.second ?: to
+            if (r.isFailure) Yield.fail(t("Couldn't translate the lyrics"), r.exceptionOrNull()) else if (translated.count { it.isNotEmpty() } < translated.size / 5) Yield.offer("${tf("These lyrics are in {0} already", language)}  ·  ${t("Pick another language")}") { com.yesd3v.yieldmusic.ui.Sheet.words = true }
+        }
+    }
+}
