@@ -36,6 +36,8 @@ object Trying {
             "seek" -> Play.seek(v.toDouble())
             "skip" -> Play.skip(true)
             "like" -> Play.current?.let(Yield::toggleLike)
+            // "ai:0,2": these songs of the open page count as made with AI, for pictures. Nothing of it is kept.
+            "ai" -> { v.split(',').mapNotNull { it.toIntOrNull() }.forEach { n -> (Yield.top?.songs ?: Yield.everySong).getOrNull(n)?.let(com.yesd3v.yieldmusic.data.Ai::pretend) }; com.yesd3v.yieldmusic.data.Ai.found() }
             "updates" -> { Updates.list = "$v/releases"; Updates.files = "$v/files/"; Updates.look(true) }
             "update" -> Updates.pretend(v)
             "clock" -> Yield.scope.launch { // how often the player says where it is, and how even that is made

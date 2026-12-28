@@ -171,7 +171,7 @@ object Not {
         private fun album(album: String, artist: String) = albums.isNotEmpty() && album.isNotEmpty() && albumKey(album, artist) in albums
         /** Whether anything about the song was turned down: itself, anyone on it, its album or its type of music. */
         fun song(s: Track) = songs.isNotEmpty() && (s.key in songs || titleKey(s.title, s.artist) in songs) || album(s.album, s.artist) || anyone(s.artist) || hasStyles && style(Styles.of(s.artist))
-        fun tile(i: Tile): Boolean = tileKey(i) in tiles || when (i.kind) {
+        fun tile(i: Tile): Boolean = tileKey(i) in tiles || Ai.hides(i) || when (i.kind) {
             TileKind.Track -> i.song?.let(::song) ?: false
             TileKind.Artist, TileKind.SpotArtist -> artist(i.title)
             TileKind.Album, TileKind.SpotAlbum, TileKind.Named -> byWhom(i).let { by -> album(i.title, by) || anyone(by) || hasStyles && style(Styles.of(by)) }
@@ -232,6 +232,8 @@ data class Taste(
     /** Types of music to play more or less of: "more" or "less". (None at all is a thing turned down.) */
     val styles: Map<String, String> = emptyMap(), val hiddenRows: List<String> = emptyList(), val newPicks: String = "daily", val charts: String = "",
     val keepPlaying: Boolean = true, val freshShuffle: Boolean = true, val smartShuffle: Boolean = true, val smartEvery: Int = 2,
+    /** What's made with AI: kept out of what Yield finds, marked in the library, and the ones of artists on a list as well. */
+    val aiHide: Boolean = true, val aiTag: Boolean = true, val aiList: Boolean = false,
 ) {
     /** The part of a mix that's new to you: 40% as it comes. */
     val share get() = if (fresh <= 50) fresh / 50 * 0.4 else 0.4 + (fresh - 50) / 50 * 0.6
@@ -244,7 +246,7 @@ data class Taste(
         return Math.pow(1 / (1 + 0.35 * rank), bend)
     }
     fun fame(listeners: Long) = if (depth == 50.0 || listeners <= 0) 1.0 else Math.pow(listeners / 2e6, (50 - depth) / 50 * 0.35).coerceIn(0.15, 6.0)
-    fun allows(s: Track) = (explicit || s.explicit != true) && !Not.rules.song(s)
+    fun allows(s: Track) = (explicit || s.explicit != true) && !Not.rules.song(s) && !Ai.hides(s)
     /** More, less or as usual of an artist, by the type of music they make; 0 if that or the artist was turned down. */
     fun weight(artist: String): Double = if (Not.rules.artist(artist)) 0.0 else when (Styles.of(artist)?.let { styles[it] }) { "more" -> 3.0; "less" -> 0.3; else -> 1.0 }
     /** Only then do the artists' types of music have to be known. */
@@ -252,7 +254,7 @@ data class Taste(
 
     fun json() = obj("Fresh" to fresh, "Depth" to depth, "Reach" to reach, "Repeats" to repeats, "Pace" to pace, "Explicit" to explicit, "MixLength" to mixLength, "UsePlays" to usePlays,
         "UseSkips" to useSkips, "UseLiked" to useLiked, "UsePlaylists" to usePlaylists, "Styles" to styles, "HiddenRows" to hiddenRows, "NewPicks" to newPicks, "Charts" to charts,
-        "KeepPlaying" to keepPlaying, "FreshShuffle" to freshShuffle, "SmartShuffle" to smartShuffle, "SmartEvery" to smartEvery)
+        "KeepPlaying" to keepPlaying, "FreshShuffle" to freshShuffle, "SmartShuffle" to smartShuffle, "SmartEvery" to smartEvery, "AiHide" to aiHide, "AiTag" to aiTag, "AiList" to aiList)
 
     companion object {
         fun read(j: Json): Taste {
@@ -260,7 +262,7 @@ data class Taste(
             return Taste(j["Fresh"].num ?: d.fresh, j["Depth"].num ?: d.depth, j["Reach"].str ?: d.reach, j["Repeats"].str ?: d.repeats, j["Pace"].str ?: d.pace, j["Explicit"].bool ?: true,
                 j["MixLength"].int ?: d.mixLength, j["UsePlays"].bool ?: true, j["UseSkips"].bool ?: true, j["UseLiked"].bool ?: true, j["UsePlaylists"].bool ?: true,
                 j["Styles"].map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(), j["HiddenRows"].list.mapNotNull { it.str }, j["NewPicks"].str ?: d.newPicks, j["Charts"].str ?: "",
-                j["KeepPlaying"].bool ?: true, j["FreshShuffle"].bool ?: true, j["SmartShuffle"].bool ?: true, j["SmartEvery"].int ?: 2)
+                j["KeepPlaying"].bool ?: true, j["FreshShuffle"].bool ?: true, j["SmartShuffle"].bool ?: true, j["SmartEvery"].int ?: 2, j["AiHide"].bool ?: true, j["AiTag"].bool ?: true, j["AiList"].bool ?: false)
         }
     }
 }

@@ -154,12 +154,13 @@ private fun Label(text: String, modifier: Modifier = Modifier) = Txt(text, type(
 
 @Composable
 private fun Line(s: Track, modifier: Modifier, shown: Float, act: () -> Unit, held: (androidx.compose.ui.geometry.Rect) -> Unit, found: Boolean = false, tail: @Composable () -> Unit) {
+    val gray = Yield.silent(s)
     Row(modifier.fillMaxWidth().height(ROW).padding(start = 22.dp, end = 8.dp).graphicsLayer { alpha = shown }, verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).height(ROW).tap(0.98f, "${s.title}, ${s.artist}", held, act = act), verticalAlignment = Alignment.CenterVertically) {
-            SongCover(s, SmallShape, Modifier.size(46.dp))
+        Row(Modifier.weight(1f).height(ROW).tap(0.98f, "${s.title}, ${s.artist}", held, act = { if (!Play.staysSilent(s)) act() }), verticalAlignment = Alignment.CenterVertically) {
+            SongCover(s, SmallShape, Modifier.size(46.dp).gray(gray))
             Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) { Txt(s.title, type(15.5f, 600), Modifier.weight(1f, false)); if (s.explicit == true) { Spacer(Modifier.width(6.dp)); Explicit() } }
-                Row(verticalAlignment = Alignment.CenterVertically) { if (found) Ico(Icons.SPARK, 12.dp, Modifier.padding(end = 4.dp)) { it.accent }; Txt(s.artist, type(13f, 500), Modifier.padding(top = 1.dp)) { it.subtle } }
+                Row(verticalAlignment = Alignment.CenterVertically) { Txt(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray)); Marks(s, gray = gray) }
+                Row(verticalAlignment = Alignment.CenterVertically) { if (found) Ico(Icons.SPARK, 12.dp, Modifier.padding(end = 4.dp)) { it.accent }; Txt(s.artist, type(13f, 500), Modifier.padding(top = 1.dp).gray(gray)) { it.subtle } }
             }
         }
         tail()

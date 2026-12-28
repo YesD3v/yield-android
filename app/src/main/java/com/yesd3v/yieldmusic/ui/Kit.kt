@@ -80,6 +80,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.yesd3v.yieldmusic.R
+import com.yesd3v.yieldmusic.Yield
+import com.yesd3v.yieldmusic.data.Ai
+import com.yesd3v.yieldmusic.data.Track
+import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icon
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.Palette
@@ -380,6 +384,30 @@ fun Spinner(size: Dp, modifier: Modifier = Modifier, ink: Ink = { it.accent }) {
 fun Explicit(modifier: Modifier = Modifier) {
     val colors = LocalColors.current
     Spacer(modifier.size(15.dp).drawBehind { withTransform({ scale(size.width / 12.5f, size.width / 12.5f, Offset.Zero) }) { drawPath(EMark, colors.p.inactive) } })
+}
+/** The same with "AI" in it, for what's made with it. */
+@Composable
+fun AiMark(says: Ai.Says, modifier: Modifier = Modifier) {
+    val colors = LocalColors.current
+    val why = t(says.why)
+    Spacer(modifier.size(21.6.dp, 15.dp).semantics { contentDescription = why }.drawBehind { withTransform({ scale(size.height / 12.5f, size.height / 12.5f, Offset.Zero) }) { drawPath(AMark, colors.p.inactive) } })
+}
+private val AMark: Path by lazy { PathParser().parsePathString("M2.9,0 H15.1 A2.9,2.9 0 0 1 18,2.9 V9.6 A2.9,2.9 0 0 1 15.1,12.5 H2.9 A2.9,2.9 0 0 1 0,9.6 V2.9 A2.9,2.9 0 0 1 2.9,0 Z M3,9.5 L5.7,3 H7.5 L10.2,9.5 H8.55 L8.05,8.2 H5.15 L4.65,9.5 Z M5.65,6.9 H7.55 L6.6,4.45 Z M11.7,3 H13.3 V9.5 H11.7 Z").toPath().apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd } }
+
+/** What stands behind a song's title: that it's explicit, and that it's made with AI. YouTube is asked for its label here, once the song has been in sight for a moment. */
+@Composable
+fun Marks(s: Track, gap: Dp = 6.dp, gray: Boolean = false) {
+    if (s.explicit == true) { Spacer(Modifier.width(gap)); Explicit(Modifier.gray(gray)) }
+    Yield.ai(s)?.let { Spacer(Modifier.width(gap)); AiMark(it) }
+    LaunchedEffect(s.key) { kotlinx.coroutines.delay(400); Ai.look(s, Yield.lookedFor) }
+}
+/** What's made with AI is gray; its mark isn't. */
+fun Modifier.gray(on: Boolean) = if (on) graphicsLayer { alpha = 0.42f } else this
+/** The mark on a cover. */
+@Composable
+fun AiChip(says: Ai.Says, modifier: Modifier = Modifier) {
+    val colors = LocalColors.current
+    Box(modifier.padding(7.dp).size(32.dp, 25.dp).drawBehind { drawRoundRect(colors.p.floor.copy(alpha = 0.82f), cornerRadius = CornerRadius(8.dp.toPx())) }, Alignment.Center) { AiMark(says) }
 }
 private val EMark: Path by lazy { PathParser().parsePathString("M2.9,0 H9.6 A2.9,2.9 0 0 1 12.5,2.9 V9.6 A2.9,2.9 0 0 1 9.6,12.5 H2.9 A2.9,2.9 0 0 1 0,9.6 V2.9 A2.9,2.9 0 0 1 2.9,0 Z M4.1,3 V9.5 H8.5 V8.05 H5.7 V6.95 H8.15 V5.55 H5.7 V4.45 H8.5 V3 Z").toPath().apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd } }
 

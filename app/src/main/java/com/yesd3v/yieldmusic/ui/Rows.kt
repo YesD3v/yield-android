@@ -98,18 +98,20 @@ fun TileView(tile: Tile, key: String, modifier: Modifier = Modifier, w: Dp? = 15
     var at by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val shape = if (tile.round) CircleShape else CoverShape
     val card = tile.kind == TileKind.Category
+    val (ai, gray) = Yield.ai(tile) to Yield.silent(tile)
     val radius = with(androidx.compose.ui.platform.LocalDensity.current) { if (tile.round) 200.dp.toPx() else 14.dp.toPx() }
     Column(modifier.then(if (w != null) Modifier.width(w) else Modifier.fillMaxWidth()).tap(0.965f, tile.title, held = { Yield.menu(tile, at?.boundsInRoot() ?: it) }, down = { tile.song?.takeIf { tile.kind == TileKind.Track }?.let { Yt.warm(it, true) } }) { openTile(tile, key) },
         horizontalAlignment = if (tile.round) Alignment.CenterHorizontally else Alignment.Start) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (card) 1.6f else 1f).onPlaced { at = it }.spot(key, radius)) {
-            TileCover(tile, shape, Modifier.fillMaxSize())
+            TileCover(tile, shape, Modifier.fillMaxSize().gray(gray))
             if (tile.kind == TileKind.Track && tile.song?.key == Play.current?.key) Playing(shape)
+            if (ai != null) AiChip(ai, Modifier.align(if (tile.round) Alignment.TopCenter else Alignment.TopStart))
         }
         if (!card) {
             Spacer(Modifier.height(9.dp))
             val align = if (tile.round) TextAlign.Center else TextAlign.Start
-            Txt(tile.title, type(14.5f, 700, align = align), Modifier.padding(horizontal = 1.dp))
-            if (tile.subtitle.isNotEmpty()) Txt(said(tile.subtitle), type(12.5f, 500, align = align), Modifier.padding(start = 1.dp, top = 1.dp)) { it.subtle }
+            Txt(tile.title, type(14.5f, 700, align = align), Modifier.padding(horizontal = 1.dp).gray(gray))
+            if (tile.subtitle.isNotEmpty()) Txt(said(tile.subtitle), type(12.5f, 500, align = align), Modifier.padding(start = 1.dp, top = 1.dp).gray(gray)) { it.subtle }
         }
     }
 }
@@ -184,17 +186,18 @@ fun GotMark(s: Track, size: Dp = 18.dp) {
 fun SongRow(s: Track, number: Int?, playlist: String? = null, modifier: Modifier = Modifier, note: String? = null, side: Dp = Side, tail: (@Composable () -> Unit)? = null, tap: () -> Unit) {
     val now = Play.current?.key == s.key
     val away = Yield.isAway(s)
-    Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, "${s.title}, ${s.artist}", held = { Yield.menu(s, playlist, it) }, down = { Yt.warm(s, true) }, act = tap).graphicsLayer { alpha = if (away) 0.4f else 1f }, verticalAlignment = Alignment.CenterVertically) {
+    val gray = !away && Yield.silent(s)
+    Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, "${s.title}, ${s.artist}", held = { Yield.menu(s, playlist, it) }, down = { Yt.warm(s, true) }, act = { if (!Play.staysSilent(s)) tap() }).graphicsLayer { alpha = if (away) 0.4f else 1f }, verticalAlignment = Alignment.CenterVertically) {
         // Liked songs have a small heart at the very side.
         Box(Modifier.width(side), Alignment.Center) { if (Yield.isLiked(s)) Ico(Icons.HEART_FULL, 10.dp) { it.accent.fade(0.85f) } }
-        if (number != null) Box(Modifier.width(30.dp), Alignment.CenterStart) { if (now) PlayingMark(18.dp) else Txt("$number", type(15f, 500)) { it.subtle } }
-        else Box(Modifier.size(48.dp)) { SongCover(s, SmallShape, Modifier.fillMaxSize()); if (now) Playing(SmallShape, 20.dp) }
+        if (number != null) Box(Modifier.width(30.dp).gray(gray), Alignment.CenterStart) { if (now) PlayingMark(18.dp) else Txt("$number", type(15f, 500)) { it.subtle } }
+        else Box(Modifier.size(48.dp).gray(gray)) { SongCover(s, SmallShape, Modifier.fillMaxSize()); if (now) Playing(SmallShape, 20.dp) }
         Column(Modifier.weight(1f).padding(start = if (number != null) 4.dp else 13.dp, top = 9.dp, bottom = 9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (now) Moving(s.title, type(15.5f, 600), Modifier.weight(1f, false), Play.playing) { it.accent } else Txt(s.title, type(15.5f, 600), Modifier.weight(1f, false))
-                if (s.explicit == true) { Spacer(Modifier.width(6.dp)); Explicit() }
+                if (now) Moving(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray), Play.playing) { it.accent } else Txt(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray))
+                Marks(s, gray = gray)
             }
-            Txt(note ?: s.artist, type(13f, 500), Modifier.padding(top = 1.dp)) { it.subtle }
+            Txt(note ?: s.artist, type(13f, 500), Modifier.padding(top = 1.dp).gray(gray)) { it.subtle }
         }
         Spacer(Modifier.width(8.dp))
         GotMark(s)
@@ -230,12 +233,13 @@ fun SongShelf(songs: List<Track>, own: String? = null, w: Dp) {
 @Composable
 private fun ShelfRow(s: Track, n: Int, note: String, tap: () -> Unit) {
     val now = Play.current?.key == s.key
-    Row(Modifier.fillMaxWidth().height(60.dp).tap(0.98f, "${s.title}, ${s.artist}", held = { Yield.menu(s, at = it) }, down = { Yt.warm(s, true) }, act = tap).padding(start = Side), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(26.dp), Alignment.CenterStart) { if (now) PlayingMark(18.dp) else Txt("$n", type(14f, 500)) { it.subtle } }
-        SongCover(s, SmallShape, Modifier.size(48.dp))
+    val gray = Yield.silent(s)
+    Row(Modifier.fillMaxWidth().height(60.dp).tap(0.98f, "${s.title}, ${s.artist}", held = { Yield.menu(s, at = it) }, down = { Yt.warm(s, true) }, act = { if (!Play.staysSilent(s)) tap() }).padding(start = Side), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(26.dp).gray(gray), Alignment.CenterStart) { if (now) PlayingMark(18.dp) else Txt("$n", type(14f, 500)) { it.subtle } }
+        SongCover(s, SmallShape, Modifier.size(48.dp).gray(gray))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) { if (now) Moving(s.title, type(15f, 700), Modifier.weight(1f, false), Play.playing) { it.accent } else Txt(s.title, type(15f, 700), Modifier.weight(1f, false)); if (s.explicit == true) { Spacer(Modifier.width(6.dp)); Explicit() } }
-            Txt(note, type(12.5f, 500), Modifier.padding(top = 1.dp)) { it.subtle }
+            Row(verticalAlignment = Alignment.CenterVertically) { if (now) Moving(s.title, type(15f, 700), Modifier.weight(1f, false).gray(gray), Play.playing) { it.accent } else Txt(s.title, type(15f, 700), Modifier.weight(1f, false).gray(gray)); Marks(s, gray = gray) }
+            Txt(note, type(12.5f, 500), Modifier.padding(top = 1.dp).gray(gray)) { it.subtle }
         }
         if (Yield.isLiked(s)) Ico(Icons.HEART_FULL, 13.dp, Modifier.padding(start = 6.dp)) { it.accent }
         IconButton(Icons.DOTS_THREE, t("More"), box = 40.dp, icon = 18.dp) { Yield.menu(s) }

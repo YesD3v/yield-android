@@ -220,7 +220,7 @@ private fun Mini(modifier: Modifier, fold: () -> Float) {
         }.padding(start = 9.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(44.dp).onPlaced { Sheet.mini = Rect(it.boundsInRoot().topLeft, Size(it.size.width.toFloat(), it.size.height.toFloat())) }.graphicsLayer { alpha = if (Sheet.v.value > 0.001f) 0f else 1f }) { SongCover(s, SmallShape, Modifier.fillMaxSize(), 160) }
         Column(Modifier.weight(1f).padding(start = 11.dp).graphicsLayer { translationX = aside.value; alpha = (1 - abs(aside.value) / (130.dp.toPx())).coerceIn(0f, 1f) }) {
-            Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(14.5f, 700), Modifier.weight(1f, false), Play.playing && !Yield.player); if (s.explicit == true) { Spacer(Modifier.width(5.dp)); Explicit() } }
+            Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(14.5f, 700), Modifier.weight(1f, false), Play.playing && !Yield.player); Marks(s, 5.dp) }
             Moving(s.artist, type(12.5f, 500), Modifier.padding(top = 1.dp), Play.playing && !Yield.player) { it.subtle }
         }
         Box(Modifier.size(46.dp).tap(0.82f, t(if (Play.playing) "Pause" else "Play")) { Play.toggle() }, Alignment.Center) { if (Play.busy) Spinner(21.dp) { it.text } else PlayPause(Play.playing, 25.dp) }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +63,7 @@ import com.yesd3v.yieldmusic.data.Tile
 import com.yesd3v.yieldmusic.data.TileKind
 import com.yesd3v.yieldmusic.data.Track
 import com.yesd3v.yieldmusic.data.t
+import com.yesd3v.yieldmusic.data.tf
 import com.yesd3v.yieldmusic.look.Icon
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
@@ -180,11 +182,11 @@ private fun Results(state: androidx.compose.foundation.lazy.LazyListState, top: 
     LaunchedEffect(state) { androidx.compose.runtime.snapshotFlow { state.isScrollInProgress }.collect { if (it) keys.clearFocus() } }
     val mine = remember(q, Yield.everySong) { Yield.mine(q) }
     val shelves = remember(q, Yield.libraryPlaylists, Yield.libraryAlbums, Yield.libraryArtists) { val w = q.trim().lowercase(); if (w.isEmpty()) emptyList() else (Yield.libraryArtists + Yield.libraryPlaylists + Yield.libraryAlbums).filter { w in it.title.lowercase() }.take(12) }
-    val songs = Yield.foundSongs
-    val tiles = Yield.foundTiles
+    val songs = Yield.shownSongs
+    val tiles = Yield.shownTiles
     val kind = Yield.searchKind
     fun picked(s: Track) = Yield.remember(Tile.of(s, listOf(s), 0))
-    val a = rememberArrival(songs.isNotEmpty() || tiles.isNotEmpty() || !Yield.searchBusy)
+    val a = rememberArrival(Yield.foundSongs.isNotEmpty() || Yield.foundTiles.isNotEmpty() || !Yield.searchBusy)
     // (Not all of it is found at the same time: what's there makes room for what comes later.)
     @Composable fun LazyItemScope.moves() = Modifier.animateItem(glide(260), springy(800f, 1f), glide(120)).arriving(a)
     Page(state, top, fade = false) {
@@ -212,26 +214,37 @@ private fun Results(state: androidx.compose.foundation.lazy.LazyListState, top: 
                 standIn(a) { GhostRows(8) }
                 if (kind == 0) itemsIndexed(mine.take(3), key = { _, s -> "mine ${s.key}" }) { i, s -> Box(moves()) { SongRow(s, null, note = "${t("From your library")} · ${s.artist}") { picked(s); Play.list(mine, i, false) } } }
                 val own = mine.take(3).mapTo(HashSet()) { com.yesd3v.yieldmusic.data.squash(it.title + it.primaryArtist) }
-                val artists = tiles.filter { it.round }
+                val artists = tiles.map { it.value }.filter { it.round }
                 // The artist first, when that's plainly who is meant.
                 val sure = artists.firstOrNull { com.yesd3v.yieldmusic.data.squash(it.title) == com.yesd3v.yieldmusic.data.squash(q) }
                 if (kind == 0 && sure != null) item(key = "sure") { Found(sure, "found/sure", moves()) }
-                if (kind <= 1) itemsIndexed(songs.filter { kind == 1 || com.yesd3v.yieldmusic.data.squash(it.title + it.primaryArtist) !in own }.take(if (kind == 0) 12 else 40), key = { i, s -> "song $i ${s.youtubeId}" }) { i, s ->
+                if (kind <= 1) items(songs.filter { (_, s) -> kind == 1 || com.yesd3v.yieldmusic.data.squash(s.title + s.primaryArtist) !in own }.take(if (kind == 0) 12 else 40), key = { "song ${it.index} ${it.value.youtubeId}" }) { (_, s) ->
                     Box(moves()) { SongRow(s, null, note = if (kind == 0) "${t("Song")} · ${s.artist}" else null) { picked(s); Play.list(listOf(s), 0, true) } }
                 }
-                if (kind != 1) itemsIndexed(tiles.filter { it !== sure && (kind == 0 || kind == 2 && it.round || kind == 3 && it.kind == TileKind.Album || kind == 4 && it.kind == TileKind.Playlist) }, key = { i, x -> "$i ${x.key}" }) { i, x -> Found(x, "found/$i", moves()) }
+                if (kind != 1) items(tiles.filter { it.value !== sure && of(it.value, kind) }, key = { "${it.index} ${it.value.key}" }) { (i, x) -> Found(x, "found/$i", moves()) }
+                // What's made with AI isn't shown, but it's said that it's there.
+                val hidden = (if (kind <= 1) Yield.foundSongs.size - songs.size else 0) + if (kind != 1) Yield.foundTiles.count { of(it, kind) } - tiles.count { of(it.value, kind) } else 0
                 if (songs.isEmpty() && tiles.isEmpty() && a.there) item(key = "none") { Nothing(if (Yield.cutOff) Icons.OFFLINE else Icons.SEARCH, t(if (Yield.cutOff) "No internet" else "Nothing found"), "") }
+                if (hidden > 0 && a.there) item(key = "ai") {
+                    Row(moves().fillMaxWidth().padding(start = Side, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Txt(if (hidden == 1) t("1 result made with AI is hidden") else tf("{0} results made with AI are hidden", hidden), type(13.5f, 500), Modifier.weight(1f, false), 2) { it.subtle }
+                        Box(Modifier.tap(0.94f, t("Show")) { Yield.searchAi = true }.padding(horizontal = 10.dp, vertical = 8.dp)) { Txt(t("Show"), type(13.5f, 700)) { it.accent } }
+                    }
+                }
             }
         }
     }
 }
+/** Whether it belongs under All, Artists, Albums or Playlists. */
+private fun of(it: Tile, kind: Int) = kind == 0 || kind == 2 && it.round || kind == 3 && it.kind == TileKind.Album || kind == 4 && it.kind == TileKind.Playlist
 
 @Composable
 private fun Shelfed(i: LibItem, key: String) {
     val r = with(LocalDensity.current) { if (i.group == 3) 24.dp.toPx() else 9.dp.toPx() }
     Row(Modifier.fillMaxWidth().height(64.dp).tap(0.985f, i.title, held = { Yield.menu(i, it) }) { openItem(i, key, 160) }.padding(horizontal = Side), verticalAlignment = Alignment.CenterVertically) {
-        LibCover(i, if (i.group == 3) CircleShape else SmallShape, Modifier.size(48.dp).spot(key, r), 160)
-        Column(Modifier.weight(1f).padding(start = 13.dp)) { Txt(i.title, type(15.5f, 600)); Txt(i.subtitle, type(13f, 500)) { it.subtle } }
+        LibCover(i, if (i.group == 3) CircleShape else SmallShape, Modifier.size(48.dp).spot(key, r).gray(Yield.silent(i)), 160)
+        Column(Modifier.weight(1f).padding(start = 13.dp).gray(Yield.silent(i))) { Txt(i.title, type(15.5f, 600)); Txt(i.subtitle, type(13f, 500)) { it.subtle } }
+        Yield.ai(i)?.let { AiMark(it, Modifier.padding(end = 10.dp)) }
         Ico(Icons.RIGHT, 16.dp) { it.faint }
     }
 }
@@ -244,9 +257,11 @@ private fun Found(x: Tile, key: String, modifier: Modifier = Modifier) {
     val s = x.song?.takeIf { x.kind == TileKind.Track }
     if (s != null) return SongRow(s, null, note = "$kind · ${s.artist}", modifier = modifier) { Yield.remember(x); Play.list(listOf(s), 0, true) }
     val r = with(LocalDensity.current) { if (x.round) 24.dp.toPx() else 9.dp.toPx() }
+    val (ai, gray) = Yield.ai(x) to Yield.silent(x)
     Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, x.title, held = { Yield.menu(x, it) }) { Yield.remember(x); openTile(x, key, 160) }.padding(start = Side, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Cover(x.image, if (x.round) CircleShape else SmallShape, Modifier.size(48.dp).spot(key, r), 160, words = false)
-        Column(Modifier.weight(1f).padding(start = 13.dp)) { Txt(x.title, type(15.5f, 600)); Txt(said, type(13f, 500), Modifier.padding(top = 1.dp)) { it.subtle } }
+        Cover(x.image, if (x.round) CircleShape else SmallShape, Modifier.size(48.dp).spot(key, r).gray(gray), 160, words = false)
+        Column(Modifier.weight(1f).padding(start = 13.dp).gray(gray)) { Txt(x.title, type(15.5f, 600)); Txt(said, type(13f, 500), Modifier.padding(top = 1.dp)) { it.subtle } }
+        if (ai != null) AiMark(ai, Modifier.padding(start = 8.dp))
         IconButton(Icons.DOTS_THREE, t("More"), box = 46.dp, icon = 20.dp) { Yield.menu(x) }
     }
 }

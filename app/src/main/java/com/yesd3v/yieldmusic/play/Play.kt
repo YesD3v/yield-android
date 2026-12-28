@@ -105,9 +105,21 @@ object Play : Engine.Listener {
 
     // ---------------------------------------------------------------- starting something
 
+    /** Why a song doesn't play, and where that can be changed. */
+    private fun sayAi() = Yield.offer("${t("Made with AI, so it doesn't play")}  ·  ${t("Settings")}") { Yield.go(com.yesd3v.yieldmusic.View.Setting("taste")) }
+    /** Whether a song that was tapped doesn't play, and then it's said why. */
+    fun staysSilent(s: Track) = Ai.hides(s).also { if (it) sayAi() }
+    /** The songs that play: made with AI, they're passed over. */
+    private fun withoutAi(songs: List<Track>) = if (!Ai.hidesAny) songs else songs.filter { !Ai.hides(it) }.also { if (it.isEmpty() && songs.isNotEmpty()) sayAi() }
+    /** The song that has only just started turns out to be made with AI: on to the next one, or it's quiet. (One that's been on for a while may end.) */
+    fun passOver() { if (current?.let(Ai::hides) == true && playing && position < 15) giveWay() }
+    private fun giveWay() { sayAi(); if (peek()?.let(Ai::hides) == false) skip(true) else stopHere() }
+
     /** Starts a list of songs; null lets shuffle pick the first. `picked`: it was found for you. */
-    fun list(songs: List<Track>, from: Int?, picked: Boolean) {
+    fun list(all: List<Track>, start: Int?, picked: Boolean) {
+        val songs = withoutAi(all)
         if (songs.isEmpty()) return
+        val from = start?.let { i -> if (songs.size == all.size) i else all.take(i).count { !Ai.hides(it) }.let { if (it < songs.size) it else 0 } }
         list = ArrayList(songs)
         queued.clear()
         picks.clear()
@@ -122,6 +134,7 @@ object Play : Engine.Listener {
     /** A song in a list was tapped: what that does is up to Settings. */
     fun tapped(songs: List<Track>, at: Int) {
         val s = songs.getOrNull(at) ?: return
+        if (staysSilent(s)) return
         when (Yield.set.tapSong) { "only" -> list(listOf(s), 0, true); "next" -> queue(listOf(s), true); "queue" -> queue(listOf(s), false); else -> list(songs, at, false) }
     }
 
@@ -184,6 +197,7 @@ object Play : Engine.Listener {
         if (n != null) Yt.warm(n)
         nextJob = Yield.later(1200) {
             if (repeat == Repeat.One) Engine.next(c) else Engine.next(peek())
+            (coming(4).map { it.song }.asReversed() + listOfNotNull(c)).forEach { Ai.look(it, false) }
             Yield.work({ Yt.nowPlaying(listOfNotNull(c, n).mapNotNull(Yt::known)); c?.let { s -> Yt.known(s)?.takeIf { s.localPath == null }?.let { Cache.remember(it, s) } } }) {}
         }
     }
@@ -210,7 +224,8 @@ object Play : Engine.Listener {
 
     private fun peek(): Track? = queued.firstOrNull() ?: (order.getOrNull(at + 1) ?: if (repeat == Repeat.All) order.firstOrNull() else null)?.let { list[it] }
 
-    fun queue(songs: List<Track>, next: Boolean) {
+    fun queue(all: List<Track>, next: Boolean) {
+        val songs = withoutAi(all)
         if (songs.isEmpty()) return
         val what = if (songs.size == 1) "“${songs[0].title}”" else tf("{0} songs", songs.size)
         if (next) queued.addAll(0, songs) else queued.addAll(songs)
@@ -251,14 +266,16 @@ object Play : Engine.Listener {
         changed()
     }
 
-    /** Songs turned down leave the queue too, if they were picked and not chosen by you. */
+    /** Songs turned down leave the queue too, if they were picked and not chosen by you. What's made with AI and hidden leaves it in any case: it doesn't play. */
     fun dropTurnedDown(r: Not.Rules) {
-        val ahead = at + 1
-        if (ahead >= order.size) return
-        val stay = order.drop(ahead).filter { i -> i < pickedFrom && !isPick(list[i]) || !r.song(list[i]) }
-        if (stay.size == order.size - ahead) return
-        order = ArrayList(order.take(ahead) + stay)
-        changed()
+        val (now, n) = at to order.size + queued.size
+        queued.removeAll(Ai::hides)
+        order = ArrayList(order.filterIndexed { p, i ->
+            val stays = p == now || !Ai.hides(list[i]) && (p < now || i < pickedFrom && !isPick(list[i]) || !r.song(list[i]))
+            if (!stays && p < now) at--
+            stays
+        })
+        if (order.size + queued.size != n) changed()
     }
 
     fun clear() {
@@ -328,7 +345,9 @@ object Play : Engine.Listener {
         else if (Yield.set.taste.keepPlaying && !exhausted && !Yield.cutOff) { wanted = true; busy = true; if (finding == null) findMore(); return }
         else if (byHand) at = 0
         else return stopHere()
-        start(list[order[at]], 0.0, false)
+        val s = list[order[at]]
+        if (staysSilent(s)) return stopHere() // (only the one that just played was left)
+        start(s, 0.0, false)
     }
 
     private fun stopHere() { resumeAt = 0.0; loaded = false; if (Engine.ready) Engine.stop(); busy = false; playing = false; shown() }
@@ -358,6 +377,7 @@ object Play : Engine.Listener {
 
     fun toggle() {
         val c = current ?: return
+        if (!loaded && Ai.hides(c)) return giveWay()
         if (!loaded || !Engine.ready || Engine.player.mediaItemCount == 0 || Engine.player.playerError != null) return start(c, resumeAt, false)
         wake()
         Engine.player.playWhenReady = !Engine.player.playWhenReady
@@ -543,6 +563,7 @@ object Play : Engine.Listener {
         resumeAt = j["PositionSeconds"].num ?: 0.0
         length = c.duration
         current = c
+        dropTurnedDown(Not.rules)
         version++
         LyricsNow.load(c, c.duration)
         Yt.warm(c, whole = true) // so pressing play starts at once

@@ -108,7 +108,7 @@ fun YouPage() {
         Group("Top songs") {
             val best = y.songs[0].second.coerceAtLeast(1)
             y.songs.forEachIndexed { n, (s, plays) ->
-                Row(Modifier.fillMaxWidth().height(62.dp).tap(0.98f, s.title, held = { Yield.menu(s, at = it) }) { Play.list(y.songs.map { it.first }, n, false) }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().height(62.dp).tap(0.98f, s.title, held = { Yield.menu(s, at = it) }) { if (!Play.staysSilent(s)) Play.list(y.songs.map { it.first }, n, false) }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Txt("${n + 1}", type(14f, 700), Modifier.width(24.dp)) { if (n == 0) it.accent else it.subtle }
                     SongCover(s, SmallShape, Modifier.size(44.dp))
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Txt(s.title, type(14.5f, 700)); Txt(s.artist, type(12.5f, 500)) { it.subtle } }

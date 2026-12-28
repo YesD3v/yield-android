@@ -119,7 +119,7 @@ class Notice(val number: Long, val text: String, val sign: Sign, val part: Float
 
 /** Something in the library. */
 @Stable
-class LibItem(val key: String, val title: String, val subtitle: String, val image: String?, val view: View?, /** 0 playlists, 1 albums, 2 on this phone. */ val group: Int, val added: String = "", val from: Service? = null, val song: Track? = null, val icon: Icon? = null)
+class LibItem(val key: String, val title: String, val subtitle: String, val image: String?, val view: View?, /** 0 playlists, 1 albums, 2 on this phone. */ val group: Int, val added: String = "", val from: Service? = null, val song: Track? = null, val icon: Icon? = null, /** Made with AI, says who. */ val ai: Ai.Says? = null)
 
 /** An imported song it isn't sure about. */
 class Doubt(val song: Track, val why: String, val choices: List<Candidate>, pick: String?) { var pick by mutableStateOf(pick); var settled by mutableStateOf(false) }
@@ -168,6 +168,7 @@ object Yield {
         set = new
         Store.save("settings.json") { set.json() }
         if (new.language != old.language) Lang.set(new.language)
+        if (new.taste.aiHide != old.taste.aiHide || new.taste.aiTag != old.taste.aiTag || new.taste.aiList != old.taste.aiList) aiChanged()
         if (new.fx != old.fx || new.pauseOnUnplug != old.pauseOnUnplug) Play.sound()
         if (new.audioQuality != old.audioQuality) Yt.quality = quality()
         if (new.cacheLimitMb != old.cacheLimitMb) Cache.limit = new.cacheLimitMb * (1L shl 20)
@@ -185,12 +186,15 @@ object Yield {
         set = Settings.read(Store.load("settings.json"))
         Lang.set(set.language)
         Net.offline = set.offlineMode
+        Ai.file = { runCatching { c.assets.open("ai-artists.json").use { it.readBytes() } }.getOrNull() }
+        Ai.found = { scope.launch { aiFound() } }
+        Ai.wants(set.taste)
         Yt.quality = quality()
         Cache.limit = set.cacheLimitMb * (1L shl 20)
         watchNetwork()
         Yt.wake()
         scope.launch {
-            withContext(hands) { Offline.open(); Not.open() }
+            withContext(hands) { Offline.open(); Not.open(); Ai.open() }
             val session = withContext(hands) { Store.load("session.json") }
             val l = withContext(hands) { Track.list(Store.load("liked.json")) }
             liked = l
@@ -468,7 +472,7 @@ object Yield {
             c.owner.isNotEmpty() -> c.owner
             else -> many(n)
         }
-        return LibItem("saved:${c.id}", c.name, sub, c.image ?: Presets.forId(c.id, c.name), View.Kept(c.id), if (c.kind.isAlbum) 1 else 0, c.added ?: "", Service.of(c.kind))
+        return LibItem("saved:${c.id}", c.name, sub, c.image ?: Presets.forId(c.id, c.name), View.Kept(c.id), if (c.kind.isAlbum) 1 else 0, c.added ?: "", Service.of(c.kind), ai = if (c.kind.isAlbum) ai(imported[c.id] ?: emptyList(), c.id) else null)
     }
 
     /** Every album your songs come from: "VULTURES 1" by "¥$, Kanye West" and by "Kanye West" is one album, and two that only share a name stay apart. */
@@ -491,14 +495,14 @@ object Yield {
             val best = g.songs.firstOrNull { it.albumId != null && it.image != null } ?: g.songs.firstOrNull { it.albumId != null } ?: g.songs[0]
             val title = g.songs.map { it.album }.minBy { it.length }
             val artist = g.songs.groupingBy { it.primaryArtist }.eachCount().maxBy { it.value }.key
-            g.songs.size to LibItem("album:${albumKey(title)}|${albumKey(artist)}", title, artist, g.songs.firstNotNullOfOrNull(Links::cover), if (best.albumId != null && !cutOff) View.Album(best.albumId) else View.Named(title, artist), 1)
+            g.songs.size to LibItem("album:${albumKey(title)}|${albumKey(artist)}", title, artist, g.songs.firstNotNullOfOrNull(Links::cover), if (best.albumId != null && !cutOff) View.Album(best.albumId) else View.Named(title, artist), 1, ai = ai(g.songs, best.albumId))
         }.sortedWith(compareBy({ -it.first }, { it.second.title.lowercase() })).map { it.second }).sorted()
     }
 
     val libraryArtists by derivedStateOf {
         everySong.flatMap { s -> s.everyone.take(1).map { it to s } }.groupBy { squash(it.first.name) }.filterKeys { it.isNotEmpty() }.values.map { all ->
             val c = all.firstNotNullOfOrNull { a -> a.first.takeIf { it.id?.startsWith("UC") == true } } ?: all[0].first
-            LibItem("artist:${squash(c.name)}", c.name, many(all.size), null, if (c.id?.startsWith("UC") == true) View.Artist(c.id) else View.NamedArtist(c.name), 3)
+            LibItem("artist:${squash(c.name)}", c.name, many(all.size), null, if (c.id?.startsWith("UC") == true) View.Artist(c.id) else View.NamedArtist(c.name), 3, ai = if (aiRound >= 0) Ai.artist(c.id) else null)
         }.sortedBy { it.title.lowercase() }
     }
 
@@ -675,7 +679,7 @@ object Yield {
     fun open(tile: Tile, from: String? = null) {
         fun at(v: View) = go(v, tile.image, tile.title, from)
         when (tile.kind) {
-            TileKind.Track -> Play.list(tile.tracks, tile.index, true)
+            TileKind.Track -> if (tile.song?.let(Play::staysSilent) != true) Play.list(tile.tracks, tile.index, true)
             TileKind.Mix -> at(View.Mix(tile.title))
             TileKind.Album -> tile.id?.let { at(View.Album(it)) }
             TileKind.Artist -> tile.id?.let { at(View.Artist(it)) }
@@ -774,9 +778,9 @@ object Yield {
         val d = data ?: return
         val (h, m) = heard to home
         work({ Explore.arrange(d, h, m) }) { r -> r.onSuccess { explore = it; exploreAsked.clear() } }
-        hot = hot.filter { !Not.rules.song(it) }
+        hot = hot.filter { !Not.rules.song(it) && !Ai.hides(it) }
     }
-    fun putRow(old: Section, new: Section) { explore = Explore.Shown(explore.spots, explore.rows.map { if (it === old) new else it }, explore.lists) }
+    fun putRow(old: Section, new: Section) { explore = Explore.Shown(explore.spots, explore.rows.map { if (it === old) new.copy(items = new.items.filter { i -> !Not.rules.tile(i) }) else it }, explore.lists) }
 
     fun loadHot(id: String? = null) {
         if (id != null) change { copy(hotList = id) }
@@ -829,11 +833,38 @@ object Yield {
     private fun dropTurnedDown() {
         val r = Not.rules
         home = home.copy(sections = home.sections.map { s ->
-            if (s.title == "Recently played") s else s.copy(items = s.items.filter { !r.tile(it) }.map { i -> if (i.kind == TileKind.Mix) i.copy(tracks = i.tracks.filter { !r.song(it) }) else i })
+            if (s.title == "Recently played") s else s.copy(items = s.items.filter { !r.tile(it) }.map { i -> if (i.kind == TileKind.Mix) i.copy(tracks = i.tracks.filter { !r.song(it) && !Ai.hides(it) }) else i })
         }.filter { it.items.isNotEmpty() })
         arrange()
         Play.dropTurnedDown(r)
     }
+    // ---------------------------------------------------------------- what's made with AI
+
+    /** Another number as soon as something is known about it that wasn't. */
+    private var aiRound by mutableIntStateOf(0)
+    private var aiJob: Job? = null
+    /** YouTube says that something on the screen is made with AI: it's marked, and leaves what's picked for you. (Several at a time: they come one after the other.) */
+    private fun aiFound() { if (aiJob?.isActive != true) aiJob = later(300) { aiRound++; if (Ai.hidesAny) { dropTurnedDown(); Play.passOver() } } }
+    /** How far the asking is, in words. (Read again as soon as something new is known.) */
+    fun aiSoFar(): String { val (asked, made, wait) = Ai.soFar(); return if (aiRound < 0 || asked == 0) "" else tf("{0} songs asked about so far, {1} have the label.", asked, made) + (wait?.let { " " + tf("Yield asks slowly: it goes on in {0} min.", it) } ?: "") }
+    private fun aiChanged() { Ai.wants(set.taste); aiRound++; had.clear(); if (hot.isNotEmpty()) loadHot(); dropTurnedDown() }
+    /** What's on the screen was searched for or opened, and isn't only there because it's yours: YouTube is asked about that first. */
+    val lookedFor get() = when (top?.view) {
+        null -> tab == Tab.Explore || tab == Tab.Search && !searchMine
+        View.Liked, View.Local, View.Downloads, is View.Mine, is View.Kept, is View.Shelf -> false
+        else -> true
+    }
+    /** Who says that it's made with AI, if that's to be shown. */
+    fun ai(s: Track): Ai.Says? = if (aiRound >= 0 && set.taste.aiTag) Ai.says(s) else null
+    fun ai(i: Tile): Ai.Says? = if (aiRound >= 0 && set.taste.aiTag) Ai.says(i) else null
+    fun ai(i: LibItem): Ai.Says? = if (set.taste.aiTag) i.ai ?: i.song?.let(::ai) else null
+    private fun ai(songs: List<Track>, album: String?): Ai.Says? = if (aiRound >= 0) Ai.says(songs, album) else null
+    /** It's made with AI, and that's to be hidden: it's gray, and doesn't play. */
+    fun silent(s: Track) = aiRound >= 0 && set.taste.aiHide && Ai.says(s) != null
+    fun silent(i: Tile) = aiRound >= 0 && set.taste.aiHide && Ai.says(i) != null
+    fun silent(i: LibItem) = aiRound >= 0 && set.taste.aiHide && (i.ai != null || i.song != null && Ai.says(i.song) != null)
+    private fun notAi(s: Track) { val what = Ai.fine(s); offer("${t("The AI tag is gone")}  ·  ${t("Undo")}") { Ai.fine(what, false) } }
+
     private fun not(entries: List<Not.Entry>): Item? = if (entries.isEmpty()) null else Item.More(Icons.NOT_INTERESTED, t("Not Interested")) {
         entries.map { e ->
             val icon = when (e.kind) { Not.What.Song -> Icons.NOTE; Not.What.Artist -> Icons.ARTIST; Not.What.Album -> Icons.ALBUM; Not.What.Style -> Icons.GLOBE; Not.What.Tile -> Icons.PLAYLIST }
@@ -855,6 +886,11 @@ object Yield {
         private set
     var foundTiles by mutableStateOf<List<Tile>>(emptyList())
         private set
+    /** What's made with AI is shown all the same, for this search. */
+    var searchAi by mutableStateOf(false)
+    /** What was found, without what's made with AI if that's to stay out. (With the place each had: when one leaves, the others stay who they are.) */
+    val shownSongs by derivedStateOf { foundSongs.withIndex().filter { aiRound < 0 || searchAi || !set.taste.aiHide || !Ai.hides(it.value) } }
+    val shownTiles by derivedStateOf { foundTiles.withIndex().filter { aiRound < 0 || searchAi || !set.taste.aiHide || !Ai.hides(it.value) } }
     var searchBusy by mutableStateOf(false)
         private set
     private var asked = ""
@@ -871,12 +907,14 @@ object Yield {
         searchJob = scope.launch {
             if (!now) delay(170)
             asked = want
+            searchAi = false
             val songs = launch {
                 val s = withContext(hands) { runCatching { Ytm.searchSongs(want) }.getOrDefault(emptyList()) }
                 if (asked != want) return@launch
                 foundSongs = s
                 searchBusy = false
                 s.take(2).forEach { Yt.warm(it) }
+                s.take(12).asReversed().forEach { Ai.look(it, true) }
             }
             val parts = listOf({ Ytm.searchArtists(want).take(6) }, { Ytm.searchAlbums(want).take(12) }, { Ytm.searchPlaylists(want).take(12) }).map { f -> kotlinx.coroutines.CompletableDeferred<List<Tile>>().also { d -> launch(hands) { d.complete(runCatching(f).getOrDefault(emptyList())) } } }
             val tiles = parts.flatMap { it.await() }
@@ -1043,6 +1081,7 @@ object Yield {
             addAll(Downloads.items(listOf(s), null))
             add(Item.Do(Icons.HELP, t("Wrong song?")) { findOthers(s) })
         }
+        Ai.says(s)?.let { by -> add(Item.Do(Icons.REMOVE, t("Remove the AI tag"), t(by.why)) { notAi(s) }) }
         not(Not.about(s))?.let(::add)
         if (inPlaylist != null) { add(Item.Line); add(Item.Do(Icons.MINUS, t("Remove from this playlist"), red = true) { removeFrom(inPlaylist, s) }) }
     }

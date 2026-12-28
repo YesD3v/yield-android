@@ -91,7 +91,7 @@ private val FINDS = listOf(
     Triple("appearance", "Background", "tint brightness motion blur"), Triple("appearance", "Visualizer on Home", "waves bars dots"), Triple("appearance", "Next to the playing song", "waveform bars speaker mark"), Triple("appearance", "Language", "english deutsch français español italiano português translate"),
     Triple("appearance", "Cover in the player", "size bigger smaller"), Triple("covers", "Covers", "dotted dynamic color name mix playlists genres own picture"), Triple("covers", "Logo of the service on covers", "corner icon badge where it came from"),
     Triple("taste", "Familiar or new", "discover fresh known"), Triple("taste", "Hits or deep cuts", "popular famous"), Triple("taste", "Types of music", "genre style more less never"), Triple("taste", "Not interested", "block hide artist song dislike"),
-    Triple("taste", "New music", "release follow artists bell"), Triple("taste", "Explicit songs", "swearing clean"), Triple("taste", "Smart shuffle", "mix in similar"), Triple("taste", "Keep playing", "autoplay queue radio endless"), Triple("taste", "Charts", "country explore"), Triple("taste", "On Home", "rows hide sections new picks"),
+    Triple("taste", "New music", "release follow artists bell"), Triple("taste", "Explicit songs", "swearing clean"), Triple("taste", "AI music", "artificial intelligence generated suno udio label tag gray hide filter block"), Triple("taste", "Smart shuffle", "mix in similar"), Triple("taste", "Keep playing", "autoplay queue radio endless"), Triple("taste", "Charts", "country explore"), Triple("taste", "On Home", "rows hide sections new picks"),
     Triple("local", "Your files", "mp3 flac own music phone device"), Triple("import", "Import", "spotify apple youtube soundcloud deezer amazon link playlist transfer"), Triple("import", "Check the songs after an import", "wrong missing"),
     Triple("storage", "Offline mode", "no internet flight"), Triple("storage", "Downloads", "offline remove lyrics"), Triple("storage", "Song cache", "disk space limit clear"), Triple("about", "Updates", "update newer version check automatic download"), Triple("about", "Stats for nerds", "codec bitrate info"), Triple("about", "License", "third party notices website version"),
 )
@@ -308,6 +308,15 @@ private fun LazyListScope.taste() {
             ChoiceRow(Icons.CLOCK, "Follows your taste", "Quickly: this week counts most. Slowly: the last few months do", s.pace, listOf("slow" to "Slowly", "normal" to "Normal", "quick" to "Quickly")) { set { copy(pace = it) } }
             SlideRow(Icons.PLAYLIST, "Songs in a mix", "", s.mixLength.toDouble(), 15.0, 100.0, 5.0, { tf("{0} songs", it.toInt()) }) { set { copy(mixLength = it.toInt()) } }
             SwitchRow(Icons.NOTE, "Explicit songs", "Off keeps them out of mixes, radio and Explore", s.explicit) { set { copy(explicit = it) } }
+        }
+    }
+    item(key = "ai") {
+        val s = Yield.set.taste
+        Group("AI music") {
+            SwitchRow(Icons.NOT_INTERESTED, "Hide AI music", "Out of Search, Explore, Home, mixes and radio. In your playlists, albums and library it's gray and doesn't play", s.aiHide) { set { copy(aiHide = it) } }
+            SwitchRow(Icons.NOTE, "Show the AI tag", "A small AI next to the title, like the E for explicit songs", s.aiTag) { Yield.change { copy(taste = taste.copy(aiTag = it)) } }
+            SwitchRow(Icons.HELP, "Artists from a list too", "People keep it by hand. It can be wrong", s.aiList) { set { copy(aiList = it) } }
+            Words(t("Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing.") + if (s.aiHide || s.aiTag) Yield.aiSoFar().let { if (it.isEmpty()) "" else " $it" } else "")
         }
     }
     item(key = "styles") { StylesGroup() }
