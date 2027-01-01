@@ -87,7 +87,8 @@ object Nearby {
         val id = Seal.text(Seal.random(9))
         /** Everybody's calls come in at the door. The answers to a call come back to where it was called from. */
         // (When this device looks and waits at once, the one that waits needs the door. For the other one the answers are enough.)
-        private val door = if (sends && around.from.isNotEmpty()) null else open(around.any, around.port)
+        private val guarded = !(sends && around.from.isNotEmpty())
+        private var door = if (guarded) open(around.any, around.port) else null
         private val calls = around.homes.mapNotNull { (home, to) -> open(home, 0)?.let { it to to } }
         private val seen = LinkedHashMap<String, Pair<Device, Long>>()
         private var last = 0L
@@ -111,6 +112,8 @@ object Nearby {
             val now = System.nanoTime() / 1_000_000
             if (last == 0L || now - last >= 1000) {
                 last = now
+                // (Whoever looked here a moment ago may still have had it. Without it nobody finds this phone.)
+                if (guarded && door == null) door = open(around.any, around.port)
                 for ((s, to) in calls) for (t in to) runCatching { s.send(text(false, wanted), t) }
             }
             var news = false

@@ -83,6 +83,20 @@ class CarryTest {
         b.next { it is Event.Sent }
     }
 
+    /** The page was open a moment ago, and opens again before the one before it has let go of its door. */
+    @Test fun whoLooksAgainAtOnceIsFoundAllTheSame() {
+        val b = Heard()
+        fun at(a: Int, b: Int, who: String) = Nearby.Around.here(a, b).let { Nearby.Around(it.homes, a, it.any, "yield-attach", who) }
+        val before = Nearby.receive(at(48427, 48428, "one"), me("the phone")) {}
+        Thread.sleep(300)
+        val r = Nearby.receive(at(48427, 48428, "one"), me("the phone")) {}
+        Thread.sleep(200)
+        before.stop()
+        val s = Nearby.send(at(48428, 48427, "two"), me("the other"), emptyMap(), ByteArray(0), b.tell)
+        assertEquals("the phone", (b.next { it is Event.Found && it.all.isNotEmpty() } as Event.Found).all.single().who.name)
+        r.stop(); s.stop()
+    }
+
     @Test fun noMeansNo() {
         val (a, b) = Heard() to Heard()
         val r = Nearby.receive(Nearby.Around.here(48423, 48424), me("the phone"), a.tell)
