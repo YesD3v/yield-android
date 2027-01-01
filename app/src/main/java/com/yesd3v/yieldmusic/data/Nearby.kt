@@ -64,8 +64,9 @@ object Nearby {
     class Around(val homes: List<Pair<InetAddress, List<InetSocketAddress>>>, val port: Int = PORT, val any: InetAddress = InetAddress.getByAddress(ByteArray(4)),
         /** What it's about: "yield-data" hands something over, "yield-attach" makes two devices know each other. And who calls, so nobody finds themself when they look and wait at once. */ val word: String = "yield-data", val from: String = "") {
         companion object {
-            /** For devices that are attached, or want to be. */
-            fun attached(me: String) = real(Wire.PORT).let { Around(it.homes, Wire.PORT, it.any, "yield-attach", me) }
+            /** For devices that are attached, and for the page where they're added. (Two ports, so a third one can be added while two are connected.) */
+            fun attached(me: String, port: Int = Wire.PORT) = real(port).let { Around(it.homes, port, it.any, "yield-attach", me) }
+            fun attaching(me: String) = attached(me, Wire.PORT + 1)
             fun real(port: Int = PORT) = Around(runCatching {
                 NetworkInterface.getNetworkInterfaces().toList().filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }.flatMap { it.interfaceAddresses }
                     // (Mobile networks have nobody to call to.)

@@ -124,7 +124,7 @@ class SyncTest {
     @Test fun withTheDesktop() {
         assumeTrue(System.getenv("YIELD_DESKTOP") != null)
         val asked = LinkedBlockingQueue<Nearby.Event>()
-        val talk = Nearby.receive(here(48622, 48621, "phone"), Nearby.Who("the phone", "android")) { asked += it }
+        val talk = Nearby.receive(here(48642, 48641, "phone"), Nearby.Who("the phone", "android")) { asked += it }
         var e = asked.next(30)
         while (e !is Nearby.Event.Got) { assertNotNull(e); if (e is Nearby.Event.Met) { println("asked: ${e.who} ${e.number}"); talk.answer(true) }; e = asked.next(30) }
         val j = Json.parse(e.package_)

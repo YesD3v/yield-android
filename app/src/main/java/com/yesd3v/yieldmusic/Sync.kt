@@ -360,7 +360,7 @@ object Sync {
         val n = number
         val me = Carry.me()
         val pack = Json.write(obj("attach" to 1, "id" to id, "name" to me.name, "system" to me.system, "key" to Seal.text(k))).encodeToByteArray()
-        talks = listOf(Nearby.send(Nearby.Around.attached(id), me, obj("attach" to 1), pack) { e -> Yield.later(0) { said(n, true, e) } }, Nearby.receive(Nearby.Around.attached(id), me) { e -> Yield.later(0) { said(n, false, e) } })
+        talks = listOf(Nearby.send(Nearby.Around.attaching(id), me, obj("attach" to 1), pack) { e -> Yield.later(0) { said(n, true, e) } }, Nearby.receive(Nearby.Around.attaching(id), me) { e -> Yield.later(0) { said(n, false, e) } })
     }
     fun pick(d: Nearby.Device) { talks.getOrNull(0)?.pick(d); step = Step.Picked(d.who) }
     fun answer(yes: Boolean) { talks.getOrNull(1)?.answer(yes); if (!yes) step = Step.Rest }
