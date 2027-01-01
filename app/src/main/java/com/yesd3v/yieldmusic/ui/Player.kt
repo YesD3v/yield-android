@@ -189,6 +189,9 @@ private fun Player(s: Track) {
         val head = with(density) { Rect(Offset(22.dp.toPx(), (top + 30.dp).toPx()), Size(56.dp.toPx(), 56.dp.toPx())) }
         val headLow = top + 30.dp + 56.dp + 10.dp
         var chrome by remember { mutableStateOf(true) }
+        // (The one on the whole screen lies over it: nothing in here has to move.)
+        var covered by remember { mutableStateOf(false) }
+        LaunchedEffect(Yield.full) { if (Yield.full) { delay(450); covered = true } else covered = false }
         var touched by remember { mutableIntStateOf(0) }
         val hides = Sheet.mode == 1 && Yield.set.barHides && LyricsNow.lines.isNotEmpty()
         LaunchedEffect(hides, touched, Stage.playing, Sheet.scrub != null) { chrome = true; if (hides && Stage.playing && Sheet.scrub == null) { delay((Yield.set.barSeconds * 1000).toLong()); chrome = false } }
@@ -199,12 +202,12 @@ private fun Player(s: Track) {
             translationY = (1 - v) * (size.height + 8.dp.toPx()) // (a little further than the screen's end, so that its edge is gone too)
             if (v < 1f) { clip = true; val r = 34.dp.toPx() * (1 - v).coerceAtMost(0.5f) * 2; shape = RoundedCornerShape(topStart = r, topEnd = r) }
         }.wall().draggable(rememberDraggableState { d -> Sheet.pull(-d, scope) }, Orientation.Vertical, onDragStopped = { Sheet.settle(-it, scope) }).nestedScroll(nested)) {
-            Backdrop(player = true)
+            if (!covered) Backdrop(player = true)
             // The two that show instead of the cover.
             val part by animateFloatAsState(if (Sheet.mode == 1) 1f else 0f, glide(360), label = "lyrics")
             val part2 by animateFloatAsState(if (Sheet.mode == 2) 1f else 0f, glide(360), label = "queue")
             val tools = 246.dp + low
-            if (part > 0.004f) Box(Modifier.fillMaxSize().padding(top = headLow).graphicsLayer { alpha = part; translationY = (1 - part) * 50.dp.toPx() }) { LyricsView(if (chrome) tools else 30.dp + low, { touched++ }) { chrome = it; if (it) touched++ } }
+            if (part > 0.004f && !covered) Box(Modifier.fillMaxSize().padding(top = headLow).graphicsLayer { alpha = part; translationY = (1 - part) * 50.dp.toPx() }) { LyricsView(if (chrome) tools else 30.dp + low, { touched++ }) { chrome = it; if (it) touched++ } }
             if (part2 > 0.004f) Box(Modifier.fillMaxSize().padding(top = headLow).graphicsLayer { alpha = part2; translationY = (1 - part2) * 50.dp.toPx() }) { QueueView(tools) }
             // Their head: the song, small, next to its cover.
             if (m > 0.01f) Row(Modifier.fillMaxWidth().padding(top = top + 30.dp, start = 22.dp + 56.dp + 13.dp, end = 12.dp).height(56.dp).graphicsLayer { alpha = ((m - 0.4f) / 0.6f).coerceIn(0f, 1f); translationY = (1 - m) * 26.dp.toPx() }, verticalAlignment = Alignment.CenterVertically) {
