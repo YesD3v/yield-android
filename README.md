@@ -13,6 +13,10 @@ All of YouTube Music, and your playlists from Spotify, Apple Music, YouTube Musi
 account, no ads, unlimited skips. It looks and works like [Yield on the desktop](https://github.com/YesD3v/Yield), in both of
 its looks, Halftone and Liquid glass, laid out for a phone.
 
+**Device Sync:** attach your phone and your PC once, and your likes, playlists and history stay the same on both, and your look too if you want. The phone can
+control what plays on the PC, and the PC can control the phone. It goes straight from device to device in your own Wi-Fi, encrypted, without a server and
+without an account.
+
 The interface is drawn with Jetpack Compose, songs are played with Media3, and what's done to the sound (speed, pitch,
 equalizer, reverb, 8D, the same loudness for every song) is Yield's own. No web view.
 
