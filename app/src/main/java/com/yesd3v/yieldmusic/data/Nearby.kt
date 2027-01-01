@@ -32,7 +32,8 @@ object Nearby {
 
     /** `system`: "windows", "linux", "android" or "ios". */
     data class Who(val name: String = "", val system: String = "")
-    data class Device(val who: Who, val id: String, val at: InetSocketAddress)
+    /** `from`: whose it is, when it's about attaching devices. Two phones can have the same name. */
+    data class Device(val who: Who, val id: String, val at: InetSocketAddress, val from: String = "")
 
     sealed class Event {
         /** These wait for it. */
@@ -124,7 +125,7 @@ object Nearby {
                 if (around.from.isNotEmpty() && j["from"].str == around.from) continue
                 if (j["answer"].bool != true) runCatching { s.send(text(true, wanted), from) }
                 if (!sends && j["call"].str == id) call = at
-                val d = Device(who(j), other, at)
+                val d = Device(who(j), other, at, j["from"].str ?: "")
                 if (other in seen || seen.size < 20) { news = news || seen[other]?.first != d; seen[other] = d to now }
             }
             if (seen.values.removeAll { now - it.second > 5000 }) news = true

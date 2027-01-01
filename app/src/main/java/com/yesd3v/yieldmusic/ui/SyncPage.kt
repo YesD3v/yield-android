@@ -106,7 +106,7 @@ fun SyncPage() {
                 is Step.Met -> Waiting(tf("Waiting for a yes on {0}", step.who.name), t("It has to show the same number:")) { Number(step.number) }
                 else -> {
                     Waiting(t("Looking for your devices…"), t("Open Yield on the other one and go to Settings, Device Sync. Both have to be in the same Wi-Fi"))
-                    for (d in Sync.near) if (Sync.devices.none { it.called in Sync.up && it.name == d.who.name && it.system == d.who.system }) SetRow(iconOf(d.who.system), d.who.name, kind(d.who.system)) { Pill(t("Sync"), h = 36.dp, size = 13.5f, radius = 12.dp, strong = true) { Sync.pick(d) } }
+                    for (d in Sync.near) if (Sync.devices.none { it.called in Sync.up && it.id == d.from }) SetRow(iconOf(d.who.system), d.who.name, kind(d.who.system)) { Pill(t("Sync"), h = 36.dp, size = 13.5f, radius = 12.dp, strong = true) { Sync.pick(d) } }
                 }
             }
         }
