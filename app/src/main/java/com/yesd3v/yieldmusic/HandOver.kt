@@ -82,7 +82,8 @@ object HandOver {
     var offered by mutableStateOf<Shelf?>(null)
 
     fun take(i: Intent) {
-        val from = i.data ?: return
+        // (Only what another app hands out itself: never a file it only names.)
+        val from = i.data?.takeIf { it.scheme == "content" && !it.authority.isNullOrEmpty() } ?: return
         val c = Yield.context
         Yield.work({
             c.contentResolver.openInputStream(from)!!.use { s ->
@@ -119,6 +120,9 @@ object HandOver {
         return Collection(own, e["t"].str ?: "", owner(e["s"].str ?: ""), e["i"].str?.ifEmpty { null }, kind, added)
     }
 
+    /** More things than anybody has in one playlist. */
+    private const val MANY = 20_000
+
     /** `host`: the only place its files may be at (the one the library itself came from). */
     fun read(j: Json, host: String? = null): Shelf {
         val now = System.currentTimeMillis()
@@ -136,13 +140,18 @@ object HandOver {
 
         // A playlist can hold more than songs there: whole albums and playlists, artists and radios. What's in those belongs to it.
         val theirs = j["playlists"].list.associateBy { it["id"].str ?: "" }
+        // Each of them is taken apart once, however many hold it: with twenty that each hold the next one twice it would be a million times.
+        val apart = HashMap<String, List<Part>>()
         fun parts(e: Json, inside: Set<String>): List<Part> {
             val (kind, id) = (e["k"].str ?: "") to (e["id"].str ?: "")
             val all = e["tr"].list.mapNotNull(::song)
             return when {
                 kind == "Track" -> listOf(Part(listOfNotNull(song(e["tr"][e["x"].int ?: 0]))))
                 kind == "Category" -> emptyList()
-                id in theirs -> if (id in inside) emptyList() else theirs.getValue(id)["e"].list.flatMap { parts(it, inside + id) }
+                id in theirs -> if (id in inside) emptyList() else apart[id] ?: run {
+                    val seen = java.util.IdentityHashMap<Part, Unit>()
+                    theirs.getValue(id)["e"].list.asSequence().flatMap { parts(it, inside + id) }.filter { seen.put(it, Unit) == null }.take(MANY).toList().also { apart[id] = it }
+                }
                 id == "liked" -> listOf(Part(liked))
                 id == "downloads" -> listOf(Part(files.map { it.song }))
                 all.isNotEmpty() -> listOf(Part(all))
@@ -157,7 +166,7 @@ object HandOver {
         }
         for (p in j["playlists"].list) {
             val id = p["id"].str ?: continue
-            mine(UserPlaylist(id.removePrefix("my:").ifEmpty { continue }, p["n"].str ?: "", created = at(p["c"].num)), p["e"].list.flatMap { parts(it, setOf(id)) })
+            mine(UserPlaylist(id.removePrefix("my:").ifEmpty { continue }, p["n"].str ?: "", created = at(p["c"].num)), p["e"].list.asSequence().flatMap { parts(it, setOf(id)) }.take(MANY).toList())
         }
 
         j["saved"].list.forEachIndexed { n, s ->

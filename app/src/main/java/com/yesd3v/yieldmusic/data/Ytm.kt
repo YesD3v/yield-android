@@ -214,9 +214,9 @@ object Ytm {
     fun searchSongs(query: String): List<Track> =
         searchRaw(query, SONGS).findAll("musicResponsiveListItemRenderer").mapNotNull { toTrack("musicResponsiveListItemRenderer", it, Around()) }.take(30)
 
-    private fun searchTiles(query: String, filter: String, kind: TileKind, max: Int): List<Tile> = try {
+    private fun askTiles(query: String, filter: String, kind: TileKind, max: Int): List<Tile> =
         searchRaw(query, filter).findAll("musicResponsiveListItemRenderer").mapNotNull { toTile("musicResponsiveListItemRenderer", it) }.filter { it.kind == kind }.distinctBy { it.id }.take(max)
-    } catch (_: Trouble) { emptyList() }
+    private fun searchTiles(query: String, filter: String, kind: TileKind, max: Int): List<Tile> = try { askTiles(query, filter, kind, max) } catch (_: Trouble) { emptyList() }
 
     fun searchArtists(query: String) = searchTiles(query, ARTISTS, TileKind.Artist, 12)
     fun searchAlbums(query: String) = searchTiles(query, ALBUMS, TileKind.Album, 16)
@@ -225,7 +225,10 @@ object Ytm {
     fun community(query: String) = searchTiles(query, COMMUNITY, TileKind.Playlist, 16)
 
     /** The artist with this name. */
-    fun findArtist(name: String) = searchArtists(name).let { found -> found.firstOrNull { squash(it.title) == squash(name) } ?: found.firstOrNull() }
+    fun findArtist(name: String) = best(searchArtists(name), name)
+    /** The same, for their page: when nothing answers, that's said, and not that there's no such artist. */
+    fun theArtist(name: String) = best(askTiles(name, ARTISTS, TileKind.Artist, 12), name)
+    private fun best(found: List<Tile>, name: String) = found.firstOrNull { squash(it.title) == squash(name) } ?: found.firstOrNull()
 
     /** An album title without edition tags: "(Deluxe Edition)", "[Explicit]", " - Remastered". */
     private fun albumBase(title: String): String {
@@ -259,7 +262,7 @@ object Ytm {
         val shelf = v.find("musicShelfRenderer")
         val rows = sections(v)
         val shown = rows.flatMap { it.items }.mapNotNullTo(HashSet()) { it.id }
-        val made = community(title).filter { it.id != null && it.id !in shown }
+        val made = (if (title.isEmpty()) emptyList() else community(title)).filter { it.id != null && it.id !in shown }
         return Page(
             title = title,
             subtitle = if (listeners.isNotEmpty()) "$listeners monthly listeners" else if (subscribers.isNotEmpty()) "$subscribers subscribers" else "Artist",

@@ -38,7 +38,7 @@ class PlaybackService : MediaSessionService() {
         override fun seekToNextMediaItem() = Play.skip(true)
         override fun seekToPrevious() = Play.previous()
         override fun seekToPreviousMediaItem() = Play.previous()
-        override fun play() { if (!isPlaying) Play.toggle() }
+        override fun play() = Play.on()
     }
 
     override fun onCreate() {
@@ -47,8 +47,12 @@ class PlaybackService : MediaSessionService() {
         Play.player()
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra("player", true).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, Outside(Engine.player)).setSessionActivity(open).setCallback(object : MediaSession.Callback {
-            override fun onConnect(s: MediaSession, c: MediaSession.ControllerInfo): MediaSession.ConnectionResult = MediaSession.ConnectionResult.AcceptedResultBuilder(s)
-                .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(LIKE).add(SHUFFLE).add(REPEAT).build()).setMediaButtonPreferences(buttons()).build()
+            // The system, headphones, watches and cars may do everything. Any other app only gets to see that something plays.
+            override fun onConnect(s: MediaSession, c: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                val b = MediaSession.ConnectionResult.AcceptedResultBuilder(s, c)
+                if (c.isTrusted) b.setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(LIKE).add(SHUFFLE).add(REPEAT).build()).setMediaButtonPreferences(buttons())
+                return b.build()
+            }
             override fun onCustomCommand(s: MediaSession, c: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
                 when (command.customAction) { LIKE.customAction -> Play.current?.let(Yield::toggleLike); SHUFFLE.customAction -> Play.toggleShuffle(); REPEAT.customAction -> Play.cycleRepeat() }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))

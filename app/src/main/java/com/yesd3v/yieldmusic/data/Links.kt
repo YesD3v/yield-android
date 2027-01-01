@@ -58,10 +58,15 @@ sealed class Link(val service: Service) {
 object Links {
     private fun ok(s: String) = s.length >= 8 && s.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
 
+    /** This very address, or one that belongs to it. */
+    private fun String.isOf(name: String) = this == name || endsWith(".$name")
+    /** What songs and lists are called there: nothing that leads anywhere else. */
+    private fun plain(id: String) = id.isNotEmpty() && id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
+
     fun parse(said: String): Link? {
         // (Share menus put words around the address.)
         val text = Regex("(https?://\\S+|spotify:\\S+)").find(said)?.value ?: said.trim()
-        if (text.startsWith("spotify:")) return text.split(':').let { if (it.size == 3 && it[1] in setOf("playlist", "album", "track")) Link.Spotify(it[1], it[2]) else null }
+        if (text.startsWith("spotify:")) return text.split(':').let { if (it.size == 3 && it[1] in setOf("playlist", "album", "track") && plain(it[2])) Link.Spotify(it[1], it[2]) else null }
         val rest = text.removePrefix("https://").removePrefix("http://")
         if ('/' !in rest) return null
         val host = rest.substringBefore('/').lowercase()
@@ -70,10 +75,10 @@ object Links {
         fun arg(name: String) = query.split('&').firstOrNull { it.startsWith("$name=") }?.substringAfter('=')?.let(Net::unescape)?.ifEmpty { null }
         val parts = path.split('/').filter { it.isNotEmpty() && !it.startsWith("intl-") && it != "embed" }
         if (host == "spotify.link" || host == "link.deezer.com" || host == "deezer.page.link" || host == "on.soundcloud.com") return Link.Short(text)
-        if (host.endsWith("spotify.com")) return if (parts.size >= 2 && parts[0] in setOf("playlist", "album", "track")) Link.Spotify(parts[0], parts[1]) else null
-        if (host.endsWith("deezer.com")) {
+        if (host.isOf("spotify.com")) return if (parts.size >= 2 && parts[0] in setOf("playlist", "album", "track") && plain(parts[1])) Link.Spotify(parts[0], parts[1]) else null
+        if (host.isOf("deezer.com")) {
             val at = parts.indexOfFirst { it == "playlist" || it == "album" || it == "track" }
-            return if (at >= 0 && at + 1 < parts.size) Link.Deezer(parts[at], parts[at + 1]) else null
+            return if (at >= 0 && at + 1 < parts.size && plain(parts[at + 1])) Link.Deezer(parts[at], parts[at + 1]) else null
         }
         if (host == "music.apple.com" || host == "geo.music.apple.com" || host == "itunes.apple.com") {
             // /us/playlist/name/pl.xxx, /us/album/name/123 (?i=456 for one song), /us/song/name/456
@@ -89,7 +94,7 @@ object Links {
                 else -> null
             }
         }
-        if (host.endsWith("soundcloud.com")) {
+        if (host.isOf("soundcloud.com")) {
             val url = "https://soundcloud.com/${path.trim('/')}"
             if (parts.size == 3 && parts[1] == "sets") return Link.SoundCloud("playlist", url)
             if (parts.size == 2 && parts[0] !in setOf("discover", "search", "you", "charts", "stream") && parts[1] !in setOf("sets", "tracks", "albums", "likes", "reposts", "popular-tracks", "followers", "following"))
@@ -106,7 +111,14 @@ object Links {
                 else -> null
             }
         }
-        if (host == "music.youtube.com") return when (parts.firstOrNull()) {
+        // (YouTube's own links lead to the same videos and lists.)
+        if (host == "youtu.be") return parts.firstOrNull()?.takeIf(::plain)?.let { Link.Video(it) }
+        if (host.isOf("youtube.com") && host != "music.youtube.com") when (parts.firstOrNull()) {
+            "shorts", "live" -> return parts.getOrNull(1)?.takeIf(::plain)?.let { Link.Video(it) }
+            "watch", "playlist" -> {}
+            else -> return null
+        }
+        if (host.isOf("youtube.com")) return when (parts.firstOrNull()) {
             "watch" -> arg("v")?.let { Link.Video(it) }
             "playlist" -> arg("list")?.let { Link.Playlist(it) }
             "channel" -> parts.getOrNull(1)?.let { Link.Channel(it) }
@@ -128,11 +140,21 @@ object Links {
         is Link.Amazon -> amazon(link.kind, link.url)
         is Link.SoundCloud -> soundcloud(link.kind, link.url)
         is Link.Short -> {
-            val html = Net.text(link.url)
-            val at = listOf("https://open.spotify.com/", "https://www.deezer.com/", "https://soundcloud.com/").map { html.indexOf(it) }.firstOrNull { it >= 0 }
-            val full = at?.let { html.substring(it).split('"', '\'', '<', '&', '\\').first() }?.let(::parse)
-            if (full != null && full !is Link.Short) open(full, progress) else other("that share link doesn't lead to a playlist, album or song")
+            val (at, status, page) = Net.follow(link.url)
+            val full = landed(at, page)
+            if (full != null) open(full, progress)
+            else if (status >= 400 && status != 404) throw Trouble.Status(status)
+            else other("that share link doesn't lead to a playlist, album or song")
         }
+    }
+
+    /** Where a share link leads: [at] is the address it ends up at, [page] what's there. */
+    fun landed(at: String, page: String): Link? {
+        parse(at)?.takeIf { it !is Link.Short }?.let { return it }
+        // (It's an artist or so. What else is on that page isn't what was shared.)
+        if (at.startsWith("https://www.deezer.com/") || at.startsWith("https://soundcloud.com/")) return null
+        // Spotify's stays where it is, and its page says where to go.
+        return Regex("https://(?:open\\.spotify\\.com|www\\.deezer\\.com|soundcloud\\.com)/[^\"'<&\\\\ ]*").findAll(page).firstNotNullOfOrNull { parse(it.value) }
     }
 
     // ---------------------------------------------------------------- Spotify
@@ -222,6 +244,8 @@ object Links {
     // ---------------------------------------------------------------- covers of Spotify's songs
 
     val covers: ConcurrentHashMap<String, String> by lazy { ConcurrentHashMap<String, String>().apply { Store.load("covers.json").map.forEach { (k, v) -> if (v is String) put(k, v) } } }
+    /** Covers another device of the same person has found already. */
+    fun learn(j: Json) { j.map.forEach { (k, v) -> if (v is String && v.startsWith("https://")) covers.putIfAbsent(k, v) }; Store.save("covers.json") { covers.toMap() } }
 
     /** A song's cover: its own, or the one found for it. */
     fun cover(t: Track): String? = t.image ?: t.spotifyId?.let { covers[it] }

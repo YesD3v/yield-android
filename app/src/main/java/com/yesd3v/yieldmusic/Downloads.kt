@@ -46,6 +46,20 @@ object Downloads {
     var version by mutableIntStateOf(0)
         private set
 
+    /** What's still to come is kept, so closing Yield doesn't lose it. */
+    private fun note() = Store.save(WAITING) { (queue + retry).distinctBy { it.key }.map { it.json() } }
+    private const val WAITING = "downloads-waiting.json"
+
+    /** After a start: what was still to come the last time, and what a backup only brought the names of. Both are only offered. */
+    fun wake() {
+        val left = Track.list(Store.load(WAITING)).filter { can(it) && !Offline.has(it.key) }
+        val lost = Offline.lost.filter(::can)
+        Offline.lost = emptyList()
+        if (on) return
+        if (lost.isNotEmpty()) Yield.offer(tf("{0} downloaded songs didn't come along to this phone. Download them again?", lost.size)) { add(lost, null) }
+        else if (left.isNotEmpty()) Yield.offer(tf("{0} downloads weren't finished. Go on?", left.size)) { add(left, null) }
+    }
+
     private fun can(t: Track) = t.localPath == null && t.title.isNotBlank()
     fun coming(key: String): Boolean { version; return key in pending }
     fun has(key: String): Boolean { version; return Offline.has(key) }
@@ -78,6 +92,7 @@ object Downloads {
         for (s in want) { pending += s.key; queue += s }
         version++
         resume()
+        MainActivity.askToNotify()
     }
 
     fun resume() {
@@ -93,6 +108,7 @@ object Downloads {
         version++
         show()
         PlaybackService.downloading(true)
+        note()
     }
 
     fun pause() {
@@ -151,6 +167,7 @@ object Downloads {
         }
         version++
         if (r == run) next(r)
+        note()
         show()
     }
 
@@ -159,6 +176,8 @@ object Downloads {
         on = false; paused = false
         val (d, f, n) = Triple(finished, failed, name)
         pending.clear()
+        retry.clear()
+        note()
         Yield.drop(number)
         version++
         PlaybackService.downloading(false)

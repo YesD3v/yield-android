@@ -80,13 +80,16 @@ object LyricsFinder {
 
     fun parseLrc(lrc: String): List<Line> {
         class Raw(val time: Double, val text: String, val words: List<Pair<Double, String>>)
-        val raw = lrc.lines().mapNotNull { l ->
-            val m = LRC.find(l.trim()) ?: return@mapNotNull null
-            val body = m.groupValues[3]
+        val raw = lrc.lines().flatMap { l ->
+            // A line that's sung more than once can have all of its times in front: "[00:12.00][01:30.00]Hum it back to me".
+            val times = ArrayList<Double>()
+            var body = l.trim()
+            while (true) { val m = LRC.find(body) ?: break; times += stamp(m.groupValues[1], m.groupValues[2]); body = m.groupValues[3].trimStart() }
             val marks = STAMP.findAll(body).toList()
-            Raw(stamp(m.groupValues[1], m.groupValues[2]), STAMP.replace(body, "").trim(),
-                marks.mapIndexed { i, s -> stamp(s.groupValues[1], s.groupValues[2]) to body.substring(s.range.last + 1, marks.getOrNull(i + 1)?.range?.first ?: body.length) }.filter { it.second.isNotBlank() })
-        }
+            val words = marks.mapIndexed { i, s -> stamp(s.groupValues[1], s.groupValues[2]) to body.substring(s.range.last + 1, marks.getOrNull(i + 1)?.range?.first ?: body.length) }.filter { it.second.isNotBlank() }
+            // (Times of single words are only those of the first one.)
+            times.mapIndexed { n, at -> Raw(at, STAMP.replace(body, "").trim(), if (n == 0) words else emptyList()) }
+        }.sortedBy { it.time }
         val out = ArrayList<Line>()
         if (raw.isNotEmpty() && raw[0].time > 4) out += Line.pause(0.0, raw[0].time)
         raw.forEachIndexed { i, r ->

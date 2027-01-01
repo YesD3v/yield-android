@@ -57,6 +57,19 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Yield's own effects, as a part of the player: 16-bit or float in, float out. It never has to be switched on or off, so nothing clicks when an effect is. */
+/** Surround in stereo: the middle, where the voices are, and what's behind go to both sides. (Left, right, middle, bass, and then pairs.) */
+internal inline fun downmix(channels: Int, at: (Int) -> Float): Pair<Float, Float> {
+    var l = at(0)
+    var r = at(1)
+    val mid = if (channels == 4) 0f else at(2) * 0.707f // (four are two pairs)
+    l += mid; r += mid
+    var i = when { channels == 4 -> 2; channels == 5 -> 3; else -> 4 }
+    while (i + 1 < channels) { l += at(i) * 0.707f; r += at(i + 1) * 0.707f; i += 2 }
+    if (i < channels) { val b = at(i) * 0.5f; l += b; r += b }
+    // (All of them at once are louder than two can be.)
+    return l * 0.6f to r * 0.6f
+}
+
 @UnstableApi
 class Effects : BaseAudioProcessor(), AudioProcessorChain {
     @Volatile var fx = Fx()
@@ -98,13 +111,20 @@ class Effects : BaseAudioProcessor(), AudioProcessorChain {
         var o = pending.grow(frames * 2)
         val d = pending.data
         val at = b.position()
-        if (float) { val f = b.asFloatBuffer(); for (i in 0 until frames) { d[o++] = f.get(i * c); d[o++] = f.get(i * c + if (c > 1) 1 else 0) } }
-        else { val s = b.asShortBuffer(); for (i in 0 until frames) { d[o++] = s.get(i * c) / 32768f; d[o++] = s.get(i * c + if (c > 1) 1 else 0) / 32768f } }
+        val f = if (float) b.asFloatBuffer() else null
+        val s = if (float) null else b.asShortBuffer()
+        fun one(i: Int) = f?.get(i) ?: (s!!.get(i) / 32768f)
+        if (c < 3) for (i in 0 until frames) { d[o++] = one(i * c); d[o++] = one(i * c + c - 1) }
+        else for (i in 0 until frames) { val (l, r) = downmix(c) { one(i * c + it) }; d[o++] = l; d[o++] = r }
         pending.grown(frames * 2)
         b.position(at + frames * inputAudioFormat.bytesPerFrame)
         into += frames
         work()
     }
+
+    /** The song is over: what the speed changer still held comes out, too. */
+    override fun onQueueEndOfStream() { over = true; work(); over = false }
+    private var over = false
 
     private fun work() {
         val s = stretch ?: return
@@ -112,7 +132,7 @@ class Effects : BaseAudioProcessor(), AudioProcessorChain {
         val out = replaceOutputBuffer(all * 8)
         val floats = out.asFloatBuffer()
         while (floats.remaining() >= block.size) {
-            val n = s.read(block, block.size, speed, pitch, pending)
+            val n = s.read(block, block.size, speed, pitch, pending, over)
             if (n == 0) break
             chain!!.run(block, n, fx, lufs)
             floats.put(block, 0, n)

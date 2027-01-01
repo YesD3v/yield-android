@@ -22,9 +22,23 @@ class MainActivity : ComponentActivity() {
         // The smoothest the screen can do.
         display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { m -> window.attributes = window.attributes.apply { preferredRefreshRate = m.refreshRate } }
         setContent { Root() }
-        if (state == null) take(intent)
+        // (Out of the list of recent apps it's the intent from back then: that was done already.)
+        if (state == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) take(intent)
     }
-    override fun onResume() { super.onResume(); Updates.back() }
+    /** Asks whether Yield may say how far downloads are, once: with the first one, when it's clear what for. */
+    private val ask = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    override fun onResume() { super.onResume(); here = java.lang.ref.WeakReference(this); Updates.back() }
+
+    companion object {
+        private var here: java.lang.ref.WeakReference<MainActivity>? = null
+        private var asked = false
+        fun askToNotify() {
+            val a = here?.get() ?: return
+            if (asked || android.os.Build.VERSION.SDK_INT < 33 || a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+            asked = true
+            runCatching { a.ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); take(i) }
 
     private fun take(i: Intent?) {

@@ -73,7 +73,7 @@ fun SetRow(i: Icon, title: String, about: String = "", modifier: Modifier = Modi
             Box(Modifier.width(38.dp)) { Ico(i, 21.dp) { it.accent } }
             Column(Modifier.weight(1f).padding(end = if (tail != null) 12.dp else 0.dp)) {
                 Txt(title, type(15.5f, 600, line = 1.25f), lines = 3)
-                if (about.isNotEmpty()) Txt(about, type(12.8f, 500, line = 1.34f), Modifier.padding(top = 2.dp), 6) { it.subtle }
+                if (about.isNotEmpty()) Txt(about, type(12.8f, 500, line = 1.34f), Modifier.padding(top = 2.dp), 10) { it.subtle }
             }
             tail?.invoke()
         }

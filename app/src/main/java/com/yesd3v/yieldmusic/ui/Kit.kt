@@ -394,6 +394,17 @@ fun AiMark(says: Ai.Says, modifier: Modifier = Modifier) {
 }
 private val AMark: Path by lazy { PathParser().parsePathString("M2.9,0 H15.1 A2.9,2.9 0 0 1 18,2.9 V9.6 A2.9,2.9 0 0 1 15.1,12.5 H2.9 A2.9,2.9 0 0 1 0,9.6 V2.9 A2.9,2.9 0 0 1 2.9,0 Z M3,9.5 L5.7,3 H7.5 L10.2,9.5 H8.55 L8.05,8.2 H5.15 L4.65,9.5 Z M5.65,6.9 H7.55 L6.6,4.45 Z M11.7,3 H13.3 V9.5 H11.7 Z").toPath().apply { fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd } }
 
+/** Behind the title of a song that plays from a lossless file. */
+@Composable
+fun LosslessMark(s: Track, gap: Dp = 6.dp) {
+    val what = if (Yield.set.lossless) com.yesd3v.yieldmusic.data.Local.lossless(s) else null
+    if (what == null) return
+    val colors = LocalColors.current
+    Spacer(Modifier.width(gap))
+    val said = "${t("Lossless")}: $what"
+    Box(Modifier.semantics { contentDescription = said }) { Ico(Icons.LOSSLESS, 19.dp) { it.accent } }
+}
+
 /** What stands behind a song's title: that it's explicit, and that it's made with AI. YouTube is asked for its label here, once the song has been in sight for a moment. */
 @Composable
 fun Marks(s: Track, gap: Dp = 6.dp, gray: Boolean = false) {

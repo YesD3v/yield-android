@@ -172,6 +172,8 @@ object Yield {
         if (new.fx != old.fx || new.pauseOnUnplug != old.pauseOnUnplug) Play.sound()
         if (new.audioQuality != old.audioQuality) Yt.quality = quality()
         if (new.cacheLimitMb != old.cacheLimitMb) Cache.limit = new.cacheLimitMb * (1L shl 20)
+        if (new.proxyMode != old.proxyMode || new.proxy != old.proxy || new.proxyOnlyYoutube != old.proxyOnlyYoutube) Net.use(new.proxyMode, new.proxy, new.proxyOnlyYoutube)
+        Local.wanted = new.lossless
     }
     private fun quality() = when (set.audioQuality) { "saver" -> Quality.Saver; "normal" -> Quality.Normal; else -> Quality.High }
 
@@ -186,6 +188,8 @@ object Yield {
         set = Settings.read(Store.load("settings.json"))
         Lang.set(set.language)
         Net.offline = set.offlineMode
+        Net.use(set.proxyMode, set.proxy, set.proxyOnlyYoutube)
+        Local.wanted = set.lossless
         Ai.file = { runCatching { c.assets.open("ai-artists.json").use { it.readBytes() } }.getOrNull() }
         Ai.found = { scope.launch { aiFound() } }
         Ai.wants(set.taste)
@@ -209,6 +213,7 @@ object Yield {
             faces = photos
             Releases.open()
             ready = true
+            Downloads.wake()
             Updates.open()
             if (!home.isToday || home.sections.isEmpty()) buildHome()
             if (set.showLocal) findLocals()
@@ -220,20 +225,30 @@ object Yield {
         val m = context.getSystemService(ConnectivityManager::class.java) ?: return
         // Only what Android reports counts. Asked right when an app opens, it says there's no network: the app isn't let onto it before it's on
         // the screen. So there is one until it's said that there isn't.
-        var there = false; var blocked = false; var good = true; var heard = false
-        fun tell() { heard = true; val now = there && !blocked && good; Store.log("network: ${if (now) "on" else "off"} (there $there, blocked $blocked) ${SystemClock.elapsedRealtime() - started} ms after the start"); scope.launch { network(now) } }
+        val signal = Signal { SystemClock.elapsedRealtime() }
+        fun tell() {
+            signal.news()?.let { Store.log("$it ${SystemClock.elapsedRealtime() - started} ms after the start") }
+            val on = signal.on
+            scope.launch { network(on) }
+        }
         val told = runCatching {
             m.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(n: Network) { there = true; good = true; tell() }
-                override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) { there = true; good = c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET); if (good || !heard) tell() else scope.launch { network(false) } }
-                override fun onBlockedStatusChanged(n: Network, b: Boolean) { blocked = b; tell() }
-                override fun onLost(n: Network) { there = false; tell() }
+                override fun onAvailable(n: Network) { signal.available(); tell() }
+                override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) { signal.can(c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET), c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)); tell() }
+                override fun onBlockedStatusChanged(n: Network, b: Boolean) { signal.blocked(b); tell() }
+                override fun onLost(n: Network) { signal.lost(); tell() }
             })
         }.isSuccess
         // Nothing heard for a while: the phone isn't connected to anything. (Right after an update it can take Android a few seconds.)
-        if (told) later(5000) { if (!heard) network(false) }
-        // Something didn't answer: a network that Android itself couldn't reach the internet through counts as none, until it can.
-        Net.doubt = { val c = m.activeNetwork?.let(m::getNetworkCapabilities); if (c == null && !blocked || c != null && !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) scope.launch { network(false) } }
+        if (told) later(5000) { if (!signal.heard) network(false) }
+        // Something didn't answer: a network that Android itself couldn't reach the internet through counts as none, until it can. After a rest it gets
+        // another try, since some networks never convince Android and work all the same.
+        Net.doubt = {
+            val c = m.activeNetwork?.let(m::getNetworkCapabilities)
+            if (!told || c == null) scope.launch { network(false) }
+            else { val rest = signal.letDown(c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)); if (rest > 0) { tell(); scope.launch { later(rest + 100) { tell() } } } }
+        }
+        Net.fine = { signal.answered(); if (signal.on) tell() else scope.launch { network(true) } }
     }
     var lost by mutableStateOf(false)
         private set
@@ -252,6 +267,7 @@ object Yield {
         if (cutOff || !ready) return // (what's kept isn't read yet: it's all asked for right after that)
         for (s in stacks.values) s.lastOrNull()?.takeIf { it.error != null }?.let(::load)
         if (tab == Tab.Explore) loadExplore()
+        if (searchDown) search(query, true)
         if (home.sections.isEmpty()) buildHome()
         Play.missed()
     }
@@ -306,7 +322,10 @@ object Yield {
     private fun own(t: Track) = if (t.image == null) Links.cover(t)?.let { t.copy(image = it) } ?: t else t
 
     private fun savePlaylists() = Store.save("playlists.json") { playlists.map { it.json() } }
-    private fun saveImported() = Store.save("library-tracks.json") { imported.mapValues { e -> e.value.map { it.json() } } }
+    private fun saveImported() {
+        if (!ready) return Store.log("library: not saved before it was read") // (what's in memory isn't all of it yet)
+        Store.save("library-tracks.json") { imported.mapValues { e -> e.value.map { it.json() } } }
+    }
     /** Pages that show this are filled again. */
     private fun refresh(v: View) { for (s in stacks.values) s.filter { it.view == v }.forEach(::load) }
 
@@ -400,6 +419,25 @@ object Yield {
         change { copy(collections = collections.filter { it.id != id }) }
         imported = imported - id
         saveImported()
+    }
+
+    /** The songs and lists that are somebody's own, and what they heard: all of it at once. */
+    data class Library(val liked: List<Track>, val playlists: List<UserPlaylist>, val imported: Map<String, List<Track>>, val heard: List<Listen>)
+    var library: Library
+        get() = Library(liked, playlists, imported, heard)
+        set(l) {
+            liked = l.liked; playlists = l.playlists; imported = l.imported; heard = l.heard
+            likedKeys = liked.mapTo(HashSet()) { it.key }
+            Store.save("liked.json") { liked.map { it.json() } }
+            savePlaylists()
+            saveImported()
+            Store.save("listening.json") { heard.map { it.json() } }
+        }
+    /** What was worked out from the library is worked out again. */
+    fun libraryIsNew() {
+        for (s in stacks.values) s.filter { it.view == View.Liked || it.view is View.Mine || it.view is View.Kept }.forEach(::load)
+        dropTurnedDown()
+        buildHome(Random.nextLong())
     }
 
     /** What another app handed over goes in beside what's here. */
@@ -539,7 +577,7 @@ object Yield {
     /** What plays without the internet: the downloads, and after them what's whole in the cache. */
     fun offlineSongs(): List<Track> = Offline.songs().let { d -> d + Cache.songs().filter { !Offline.has(it.key) } }
     /** It plays without the internet. */
-    fun isHere(t: Track) = t.localPath != null || Offline.has(t.key) || Yt.known(t)?.let(Cache::has) == true
+    fun isHere(t: Track) = t.localPath != null || Local.better(t) != null || Offline.has(t.key) || Yt.known(t)?.let(Cache::has) == true
     /** A song that can't be had right now. */
     fun isAway(t: Track) = cutOff && !isHere(t)
 
@@ -623,7 +661,7 @@ object Yield {
                     Ytm.findAlbum(v.album, v.artist.substringBefore(','))?.id?.let(Ytm::album) ?: Page(v.album, v.artist, image = saved.firstNotNullOfOrNull { it.image }, songs = saved) // not on YouTube Music: the songs you saved from it
                 }
             }
-            is View.NamedArtist -> fetch(o) { Ytm.findArtist(v.name)?.id?.let(Ytm::artist) ?: other("YouTube Music doesn't have that artist") }
+            is View.NamedArtist -> fetch(o) { Ytm.theArtist(v.name)?.id?.let(Ytm::artist) ?: other("YouTube Music doesn't have that artist") }
             is View.Shelf, is View.Setting -> {}
         }
         o.page?.songs?.firstOrNull()?.let { Yt.warm(it) }
@@ -893,6 +931,13 @@ object Yield {
     val shownTiles by derivedStateOf { foundTiles.withIndex().filter { aiRound < 0 || searchAi || !set.taste.aiHide || !Ai.hides(it.value) } }
     var searchBusy by mutableStateOf(false)
         private set
+    /** The search itself failed. */
+    var searchDown by mutableStateOf(false)
+        private set
+    /** Why something is missing: YouTube limits how much is asked (true), or it didn't answer (false). null: nothing is. */
+    var searchLimited by mutableStateOf<Boolean?>(null)
+        private set
+    private fun silent(e: Throwable) { searchLimited = searchLimited == true || (e as? Trouble)?.limited == true }
     private var asked = ""
     private var searchJob: Job? = null
 
@@ -902,23 +947,30 @@ object Yield {
         val want = q.trim()
         if (want.isEmpty()) { foundSongs = emptyList(); foundTiles = emptyList(); searchBusy = false; asked = ""; return }
         // A pasted link is opened instead.
-        if (want == asked || Links.parse(want) != null) return
+        // (Asked for again when a part of it wasn't answered.)
+        if (want == asked && !(now && searchLimited != null) || Links.parse(want) != null) return
         searchBusy = true
+        searchDown = false
+        searchLimited = null
         searchJob = scope.launch {
             if (!now) delay(170)
             asked = want
             searchAi = false
             val songs = launch {
-                val s = withContext(hands) { runCatching { Ytm.searchSongs(want) }.getOrDefault(emptyList()) }
+                val r = withContext(hands) { runCatching { Ytm.searchSongs(want) } }
                 if (asked != want) return@launch
+                val s = r.getOrDefault(emptyList())
                 foundSongs = s
+                // (Nothing answered: that's something else than nothing found, and the same words can be asked for again.)
+                searchDown = r.isFailure
+                r.exceptionOrNull()?.let { Store.log("search: ${it.message}"); silent(it); asked = "" }
                 searchBusy = false
                 s.take(2).forEach { Yt.warm(it) }
                 s.take(12).asReversed().forEach { Ai.look(it, true) }
             }
-            val parts = listOf({ Ytm.searchArtists(want).take(6) }, { Ytm.searchAlbums(want).take(12) }, { Ytm.searchPlaylists(want).take(12) }).map { f -> kotlinx.coroutines.CompletableDeferred<List<Tile>>().also { d -> launch(hands) { d.complete(runCatching(f).getOrDefault(emptyList())) } } }
+            val parts = listOf({ Ytm.searchArtists(want).take(6) }, { Ytm.searchAlbums(want).take(12) }, { Ytm.searchPlaylists(want).take(12) }).map { f -> kotlinx.coroutines.CompletableDeferred<List<Tile>>().also { d -> launch(hands) { d.complete(runCatching(f).onFailure { e -> scope.launch { if (query.trim() == want) silent(e) } }.getOrDefault(emptyList())) } } }
             val tiles = parts.flatMap { it.await() }
-            if (asked == want) foundTiles = tiles
+            if (asked == want || searchDown && query.trim() == want) foundTiles = tiles
             songs.join()
         }
     }
@@ -934,6 +986,8 @@ object Yield {
 
     fun import(text: String) {
         val link = Links.parse(text) ?: return
+        // (A shared link can be what starts Yield. What's saved is read first: the new list goes in beside it, not over it.)
+        if (!ready) { later(100) { import(text) }; return }
         val n = working(tf("Importing: {0}", t(link.describe)))
         val o = Open(View.At(text.trim()))
         o.loading = true
@@ -1190,7 +1244,7 @@ object Yield {
             TileKind.Album -> Ytm.album(id)
             TileKind.SpotAlbum -> Links.open(Link.Spotify("album", id))
             TileKind.Named -> Ytm.album(Ytm.findAlbum(tile.title, tile.by.substringBefore(','))?.id ?: other("YouTube Music doesn't have it"))
-            TileKind.SpotArtist -> Ytm.artist(Ytm.findArtist(tile.title)?.id ?: other("YouTube Music doesn't have them"))
+            TileKind.SpotArtist -> Ytm.artist(Ytm.theArtist(tile.title)?.id ?: other("YouTube Music doesn't have them"))
             TileKind.Artist -> Ytm.artist(id)
             else -> Ytm.playlist(id, 1000)
         }

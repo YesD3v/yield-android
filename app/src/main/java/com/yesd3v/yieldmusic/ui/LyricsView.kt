@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,12 +58,14 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yesd3v.yieldmusic.Item
 import com.yesd3v.yieldmusic.Yield
+import com.yesd3v.yieldmusic.data.rtl
 import com.yesd3v.yieldmusic.data.Line
 import com.yesd3v.yieldmusic.data.LyricsLook
 import com.yesd3v.yieldmusic.data.Word
@@ -95,20 +98,26 @@ private fun wayLeft(secs: Double): Float { val t = secs / JUMP; return if (t <= 
 private fun smooth(x: Float): Float { val v = x.coerceIn(0f, 1f); return v * v * (3 - 2 * v) }
 
 /** Words of a line, laid out: where each of them starts and ends in the text. */
-private class Sung(val l: TextLayoutResult, val words: List<Word>, val from: IntArray, val to: IntArray)
+/** `back`: something in it is read from right to left. */
+private class Sung(val l: TextLayoutResult, val words: List<Word>, val from: IntArray, val to: IntArray, val back: Boolean)
 private class Row(val line: Line, val y: Float, val h: Float, val main: Sung?, val mainY: Float, val back: Sung?, val backY: Float, val note: TextLayoutResult?, val noteY: Float)
-private class Laid(val rows: List<Row>, val tall: Float, val synced: Boolean, val top: Float)
+/** `right`: the song is read from right to left (Arabic, Hebrew), so all of its lines stand at the right. */
+private class Laid(val rows: List<Row>, val tall: Float, val synced: Boolean, val top: Float, val right: Boolean)
 
 private fun lay(m: TextMeasurer, lines: List<Line>, notes: List<String>, look: LyricsLook, w: Float, view: Float, d: Density): Laid = with(d) {
     val k = (look.size / 100).toFloat()
     val gap = 11.dp.toPx() * (look.gap / 100).toFloat()
     val synced = lines.any { it.time != null }
-    val (main, back, note) = Triple(type(31f * k, 800, true, 1f, 1.2f), type(20f * k, 700, true, 1f, 1.22f), type(16f * k, 600, line = 1.25f))
-    val room = Constraints(maxWidth = w.toInt())
+    val ways = lines.mapNotNull { rtl(it.text) }
+    val right = ways.count { it } * 2 > ways.size
+    fun placed(s: androidx.compose.ui.text.TextStyle) = if (right) s.copy(textAlign = TextAlign.Right, textDirection = TextDirection.Content) else s
+    val (main, back, note) = Triple(placed(type(31f * k, 800, true, 1f, 1.2f)), placed(type(20f * k, 700, true, 1f, 1.22f)), placed(type(16f * k, 600, line = 1.25f)))
+    val room = if (right) Constraints(minWidth = w.toInt(), maxWidth = w.toInt()) else Constraints(maxWidth = w.toInt())
     fun sung(words: List<Word>, s: androidx.compose.ui.text.TextStyle): Sung {
         val from = IntArray(words.size); val to = IntArray(words.size)
         val text = buildString { words.forEachIndexed { i, x -> if (x.row && isNotEmpty()) append('\n'); from[i] = length; append(x.text); to[i] = from[i] + x.text.trimEnd().length } }
-        return Sung(m.measure(text, s, constraints = room), words, from, to)
+        val st = if (!right && rtl(text) == true) s.copy(textAlign = TextAlign.Left, textDirection = TextDirection.Content) else s
+        return Sung(m.measure(text, st, constraints = room), words, from, to, words.any { rtl(it.text) == true })
     }
     var y = if (synced) view * ANCHOR else 18.dp.toPx()
     val top = y
@@ -130,7 +139,7 @@ private fun lay(m: TextMeasurer, lines: List<Line>, notes: List<String>, look: L
         y += inner + gap
         Row(l, start, inner, a, ay, b, by, n, ny)
     }
-    Laid(rows, y, synced, top)
+    Laid(rows, y, synced, top, right)
 }
 
 /** Where the lines are and which one is sung. */
@@ -342,7 +351,7 @@ private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
         val t = f.now
         translationY = r.y - f.drawn(t) + f.shift(i, t)
         val s = 0.96f + 0.04f * grown
-        scaleX = s; scaleY = s; transformOrigin = TransformOrigin(0f, 0.5f)
+        scaleX = s; scaleY = s; transformOrigin = TransformOrigin(if (f.laid.right) 1f else 0f, 0.5f)
     }.drawBehind {
         val p = colors.p
         val all = haze
@@ -363,7 +372,7 @@ private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
         val (bright, off, offBack) = Triple(lit(p).fade(see), dim(p).fade(see), dimBack(p).fade(see))
         if (r.line.isBreak) {
             val (start, end) = (r.line.time ?: 0.0) to r.line.end
-            dots(2.dp.toPx(), size.height / 2, 12.dp.toPx(), if (on) (f.pos - start).toFloat() to (end - start).toFloat() else null, off, bright)
+            dots(if (f.laid.right) size.width - 2.dp.toPx() - 12.dp.toPx() * 4.28f else 2.dp.toPx(), size.height / 2, 12.dp.toPx(), if (on) (f.pos - start).toFloat() to (end - start).toFloat() else null, off, bright)
             return@drawBehind
         }
         val glow = light.value
@@ -386,6 +395,22 @@ private fun DrawScope.sung(s: Sung, y: Float, off: Color, bright: Color, light: 
     val word = s.words[k]
     val part = ((pos - word.start) / max(word.length, 0.05)).toFloat().coerceIn(0f, 1f)
     val row = l.getLineForOffset(s.from[k])
+    if (s.back && s.to[k] > s.from[k]) {
+        // Words can stand on either side of the one that's sung: all that were are lit as they are, and the light goes the way this one is read.
+        val at = Offset(0f, y)
+        if (s.from[k] > 0) clipPath(l.getPathForRange(0, s.from[k]).apply { translate(at) }) { drawText(l, c, at) }
+        val (one, two) = l.getBoundingBox(s.from[k]) to l.getBoundingBox(s.to[k] - 1)
+        val (left, end) = min(one.left, two.left) to max(one.right, two.right)
+        val (top, low) = l.getLineTop(row) to l.getLineBottom(row)
+        val soft = (low - top) * 0.46f
+        val gone = part * (end - left + soft) - soft
+        clipRect(left - 1, y + top, end + 1, y + low) {
+            if (part >= 1f) drawText(l, c, at)
+            else if (rtl(word.text) == true) drawText(l, Brush.horizontalGradient(listOf(c.copy(alpha = 0f), c), end - gone - soft, end - gone), at)
+            else drawText(l, Brush.horizontalGradient(listOf(c, c.copy(alpha = 0f)), left + gone, left + gone + soft), at)
+        }
+        return
+    }
     val (a, b) = l.getHorizontalPosition(s.from[k], true) to (if (s.to[k] > s.from[k]) l.getBoundingBox(s.to[k] - 1).right else l.getHorizontalPosition(s.from[k], true))
     val (top, low) = l.getLineTop(row) to l.getLineBottom(row)
     val at = Offset(0f, y)

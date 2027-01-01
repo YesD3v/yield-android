@@ -176,9 +176,10 @@ class Dice(private var s: Long) {
     fun jitter() = 0.85 + next() * 0.3
 }
 
-private fun people(artists: String) = artists.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+/** Who's on a song, one by one. (Spotify only has commas between them: an "&" there is part of a name.) */
+internal fun people(s: Track) = if (s.spotifyId != null) names(s.artist, listOf(", ")) else s.everyone.map { it.name }
 /** A song whatever its edition: "artist|title" without what's in brackets. */
-private fun titleKey(title: String, artist: String) = "${artist.substringBefore(',').trim()}|${cleanTitle(title)}".lowercase()
+internal fun titleKey(title: String, artist: String) = "${names(artist).firstOrNull() ?: ""}|${cleanTitle(title)}".lowercase()
 private val Track.nameKey get() = titleKey(title, artist)
 
 fun songOf(l: Listen): Track {
@@ -238,19 +239,19 @@ private class Known {
     val keys = HashSet<String>()
     val titles = HashSet<String>()
 
-    fun credit(who: String, weight: Double) {
+    fun credit(who: List<String>, weight: Double) {
         // The main artist gets full credit, featured ones half; a skip only counts against the main one.
-        people(who).forEachIndexed { i, a -> artists.getOrPut(a.lowercase()) { Scored(a) }.points += if (i == 0) weight else weight.coerceAtLeast(0.0) * 0.5 }
+        who.forEachIndexed { i, a -> artists.getOrPut(a.lowercase()) { Scored(a) }.points += if (i == 0) weight else weight.coerceAtLeast(0.0) * 0.5 }
     }
     fun know(s: Track) {
         titles += s.nameKey
-        people(s.artist).forEach { artistNames += it.lowercase() }
+        people(s).forEach { artistNames += it.lowercase() }
         if (keys.add(s.key)) info[s.key] = s
     }
     fun isNew(t: Track) = t.key !in keys && t.nameKey !in titles
     /** Songs you know by these artists, the ones you play and like most first. */
     fun by(who: Set<String>, rules: Taste, dice: Dice, most: Int): List<Track> =
-        info.entries.filter { (_, s) -> people(s.artist).any { it.lowercase() in who } && rules.allows(s) }.map { (k, s) -> (tracks[k] ?: 0.0) + 0.2 to s }.filter { it.first > 0 }
+        info.entries.filter { (_, s) -> people(s).any { it.lowercase() in who } && rules.allows(s) }.map { (k, s) -> (tracks[k] ?: 0.0) + 0.2 to s }.filter { it.first > 0 }
             .map { it.first * dice.jitter() to it.second }.sortedByDescending { it.first }.take(most).map { it.second }
 }
 
@@ -261,22 +262,22 @@ private fun learn(heard: List<Listen>, liked: List<Track>, library: List<Track>,
         val signal = if (l.fraction >= 0.8) 1.0 else if (l.fraction >= 0.4) 0.5 else if (l.seconds < 30) -0.4 else 0.1
         if (if (signal > 0) rules.usePlays else rules.useSkips) {
             val w = signal * 0.5.pow(daysSince(l.at) / life)
-            known.credit(l.artist, w)
+            known.credit(people(songOf(l)), w)
             known.tracks.merge(l.key, w, Double::plus)
         }
         known.know(songOf(l))
     }
     for (s in liked) {
-        if (rules.useLiked) { known.credit(s.artist, 1.5); known.tracks.merge(s.key, 1.5, Double::plus) }
+        if (rules.useLiked) { known.credit(people(s), 1.5); known.tracks.merge(s.key, 1.5, Double::plus) }
         known.info.remove(s.key); known.keys.remove(s.key) // (the liked copy knows more about the song than a play does)
         known.know(s)
     }
     for (s in library) {
-        if (rules.usePlaylists) known.credit(s.artist, 0.1)
+        if (rules.usePlaylists) known.credit(people(s), 0.1)
         known.know(s)
     }
     // Each song you turned down counts a little against its artist.
-    for (a in Not.rules.songArtists) known.credit(a, -0.6)
+    for (a in Not.rules.songArtists) known.credit(listOf(a), -0.6)
     return known
 }
 
@@ -327,12 +328,12 @@ private class Builder(val heard: List<Listen>, val liked: List<Track>, val libra
         val favourites = known.artists.entries.filter { it.value.points > 0 }.sortedByDescending { it.value.points }.take(24)
         // (All at once, so the ones below only have to be looked at.)
         val pool = Executors.newFixedThreadPool(8)
-        favourites.take(16).mapNotNull { (name, _) -> known.info.values.filter { it.spotifyId != null }.map { it to people(it.artist).indexOfFirst { n -> n.lowercase() == name } }.filter { it.second >= 0 }.minByOrNull { it.second.coerceAtMost(1) }?.first?.spotifyId }
+        favourites.take(16).mapNotNull { (name, _) -> known.info.values.filter { it.spotifyId != null }.map { it to people(it).indexOfFirst { n -> n.lowercase() == name } }.filter { it.second >= 0 }.minByOrNull { it.second.coerceAtMost(1) }?.first?.spotifyId }
             .distinct().map { id -> pool.submit { artists.credits(id) } }.forEach { runCatching { it.get() } }
         pool.shutdown()
         for ((name, _) in favourites) {
             if (seeds.size >= 12) break
-            fun place(s: Track) = people(s.artist).indexOfFirst { it.lowercase() == name }
+            fun place(s: Track) = people(s).indexOfFirst { it.lowercase() == name }
             val songs = known.info.values.filter { place(it) >= 0 }
             val spotify = songs.filter { it.spotifyId != null }.minByOrNull { place(it).coerceAtMost(1) }?.spotifyId
             val found = spotify?.let { id -> artists.credits(id).firstOrNull { it.name.lowercase() == name } }

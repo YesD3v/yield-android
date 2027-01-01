@@ -30,9 +30,10 @@ object Releases {
         private set
     private var checked = ""
 
+    fun read(j: Json) = Followed(j["Id"].str ?: "", j["Name"].str ?: "", j["ImageUrl"].str, j["IsChosen"].bool ?: false, j["Seen"].list.mapNotNullTo(HashSet()) { s -> s.str }, j["CheckedUtc"].str ?: "")
     fun open() {
         val j = Store.load("releases.json")
-        artists = j["Artists"].list.map { Followed(it["Id"].str ?: "", it["Name"].str ?: "", it["ImageUrl"].str, it["IsChosen"].bool ?: false, it["Seen"].list.mapNotNullTo(HashSet()) { s -> s.str }, it["CheckedUtc"].str ?: "") }
+        artists = j["Artists"].list.map(::read)
         found = j["Found"].list.map { Found(it["Id"].str ?: "", it["Title"].str ?: "", it["Kind"].str ?: "Album", it["Artist"].str ?: "", it["ArtistId"].str ?: "", it["ImageUrl"].str, it["FoundUtc"].str ?: "") }
         checked = j["CheckedUtc"].str ?: ""
     }
@@ -76,6 +77,7 @@ object Releases {
         save()
     }
     fun bring(new: List<Followed>) { artists = artists + new.filter { n -> artists.none { it.id == n.id } }; save() }
+    fun put(all: List<Followed>) { artists = all; save() }
     fun unfollow(id: String) { artists = artists.filter { it.id != id }; save() }
 
     /** Every few hours. */

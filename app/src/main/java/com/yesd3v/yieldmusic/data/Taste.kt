@@ -186,12 +186,18 @@ object Not {
     @Volatile var rules = Rules(emptyList(), emptySet())
         private set
 
+    private fun read(j: Json) = j["Entries"].list.map { Entry(What.entries[(it["Kind"].int ?: 0).coerceIn(0, 4)], it["Key"].str ?: "", it["Name"].str ?: "", it["Detail"].str ?: "", it["Id"].str, it["AtUtc"].str ?: "") } to j["Songs"].list.mapNotNullTo(HashSet<String>()) { it.str }
     fun open() {
-        val j = Store.load("not-interested.json")
-        entries = j["Entries"].list.map { Entry(What.entries[(it["Kind"].int ?: 0).coerceIn(0, 4)], it["Key"].str ?: "", it["Name"].str ?: "", it["Detail"].str ?: "", it["Id"].str, it["AtUtc"].str ?: "") }
-        old = j["Songs"].list.mapNotNullTo(HashSet()) { it.str }
+        val (e, s) = read(Store.load("not-interested.json"))
+        entries = e
+        old = s
         rules = Rules(entries, old)
     }
+    fun json() = obj("Entries" to entries.map { it.json() }, "Songs" to old.toList())
+    /** What somebody turned down on another device of theirs is turned down here, too. */
+    fun bring(j: Json) { val (e, s) = read(j); change(entries + e.filter { x -> x.key.isNotEmpty() && entries.none { it.same(x) } }, old + s) }
+    /** Only that, and nothing else. */
+    fun put(j: Json) { val (e, s) = read(j); change(e, s) }
 
     private fun change(to: List<Entry>, songs: Set<String> = old) {
         entries = to

@@ -24,6 +24,9 @@ sealed class Trouble(said: String) : IOException(said) {
     class NoRoom : Trouble("the phone is full")
     class Other(val why: String) : Trouble(why)
 
+    /** YouTube has had enough of this connection for now. (Otherwise: nobody answered.) */
+    val limited get() = this is Refused || this is Status && (code == 403 || code == 429)
+
     /** The reason in a few plain words, when there's one worth saying. */
     val plain: String? get() = when (this) {
         is Refused -> "YouTube is refusing right now, try again in a minute"
@@ -32,7 +35,7 @@ sealed class Trouble(said: String) : IOException(said) {
             404, 410 -> "it isn't there any more"
             else -> "the server didn't answer"
         }
-        is Down -> "the server didn't answer"
+        is Down -> if (Net.proxied) "nothing came back through the proxy" else "the server didn't answer"
         is NoRoom -> "there's no room left on this phone"
         is Other -> if ("isn't there any more" in why) "the file is gone" else null
     }
@@ -46,12 +49,38 @@ object Net {
     private val JSON = "application/json".toMediaType()
 
     /** No cookies: YouTube hands the same visitor back to whoever returns its cookie. */
-    val client: OkHttpClient = OkHttpClient.Builder()
+    private val first: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .connectionPool(ConnectionPool(10, 4, TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply { maxRequests = 48; maxRequestsPerHost = 12 })
         .build()
+    @Volatile var client: OkHttpClient = first
+        private set
+    /** Somebody's own proxy is on: when nothing answers, it may be that. */
+    @Volatile var proxied = false
+        private set
+
+    private fun by(w: Ways) = first.newBuilder().proxySelector(w).proxyAuthenticator(w.login).connectionPool(ConnectionPool(10, 4, TimeUnit.MINUTES))
+
+    /** Which way everything goes from now on (see Way.kt). What's under way finishes on the old one. */
+    fun use(mode: String, address: String, onlyYoutube: Boolean) {
+        val own = Way.parse(address)
+        val w = Ways(mode, own, onlyYoutube)
+        w.introduce()
+        proxied = mode == "own" && own != null
+        client = by(w).build()
+    }
+
+    /** Asks YouTube for a sign of life, the way everything goes now. Returns how many milliseconds it took. */
+    fun alive(): Long {
+        allowed()
+        val since = System.nanoTime()
+        try {
+            client.newBuilder().callTimeout(12, TimeUnit.SECONDS).build().newCall(request("https://www.youtube.com/generate_204", emptyArray()).build()).execute().use { if (!it.isSuccessful) throw Trouble.Status(it.code) }
+        } catch (e: IOException) { throw Trouble.Down(e.message ?: e.javaClass.simpleName) }
+        return (System.nanoTime() - since) / 1_000_000
+    }
 
     /** Offline mode: nothing is asked of the internet. */
     @Volatile var offline = false
@@ -61,6 +90,11 @@ object Net {
     val gone get() = offline || lost
     /** Told when nothing answered: whether there's internet is looked at again. */
     @Volatile var doubt: () -> Unit = {}
+    /** Told when something answered although there was no internet. */
+    @Volatile var fine: () -> Unit = {}
+
+    /** The largest answer that's read. */
+    private const val MOST = 32L shl 20
 
     fun allowed() { if (offline) throw Trouble.Down("offline mode is on") }
 
@@ -73,11 +107,30 @@ object Net {
         allowed()
         try {
             client.newCall(r).execute().use {
+                if (lost) fine()
                 if (!it.isSuccessful) throw Trouble.Status(it.code)
-                return it.body.bytes()
+                // (No page or list is anywhere near this large. Whoever sends more would fill the memory.)
+                val from = it.body.source()
+                if (from.request(MOST + 1)) throw Trouble.Other("the answer is too large")
+                return from.readByteArray()
             }
         } catch (e: Trouble) {
             throw e
+        } catch (e: IOException) {
+            doubt()
+            throw Trouble.Down(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Where a link ends up after all it was sent on to, what the server said there, and that page. */
+    fun follow(url: String): Triple<String, Int, String> {
+        allowed()
+        try {
+            client.newCall(request(url, emptyArray()).build()).execute().use {
+                val from = it.body.source()
+                from.request(MOST / 2)
+                return Triple(it.request.url.toString(), it.code, from.buffer.readUtf8())
+            }
         } catch (e: IOException) {
             doubt()
             throw Trouble.Down(e.message ?: e.javaClass.simpleName)
@@ -104,5 +157,6 @@ object Net {
     }
 
     fun escape(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
-    fun unescape(s: String): String = if ('%' in s) java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") else s
+    /** What can't be read (a lone "%", from a link somebody cut off) stays as it is. */
+    fun unescape(s: String): String = if ('%' !in s) s else try { java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") } catch (e: IllegalArgumentException) { s }
 }

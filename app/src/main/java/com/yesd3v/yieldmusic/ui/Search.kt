@@ -224,7 +224,20 @@ private fun Results(state: androidx.compose.foundation.lazy.LazyListState, top: 
                 if (kind != 1) items(tiles.filter { it.value !== sure && of(it.value, kind) }, key = { "${it.index} ${it.value.key}" }) { (i, x) -> Found(x, "found/$i", moves()) }
                 // What's made with AI isn't shown, but it's said that it's there.
                 val hidden = (if (kind <= 1) Yield.foundSongs.size - songs.size else 0) + if (kind != 1) Yield.foundTiles.count { of(it, kind) } - tiles.count { of(it.value, kind) } else 0
-                if (songs.isEmpty() && tiles.isEmpty() && a.there) item(key = "none") { Nothing(if (Yield.cutOff) Icons.OFFLINE else Icons.SEARCH, t(if (Yield.cutOff) "No internet" else "Nothing found"), "") }
+                if (songs.isEmpty() && tiles.isEmpty() && a.there) item(key = "none") {
+                    val again = { Yield.search(Yield.query, true) }
+                    when {
+                        Yield.cutOff -> Nothing(Icons.OFFLINE, t("No internet"), "")
+                        Yield.searchLimited == true -> Nothing(Icons.CLOCK, t("Rate limited by YouTube"), t("That's about your connection, not about what you searched for: YouTube turns it away for a while after many questions. Try again in a few minutes, or without a VPN."), button = t("Try again"), act = again)
+                        Yield.searchLimited == false -> Nothing(Icons.HELP, t("YouTube Music didn't answer"), t("Check your internet connection, then try again."), button = t("Try again"), act = again)
+                        else -> Nothing(Icons.SEARCH, t("Nothing found"), t("YouTube Music has nothing like that. Check the spelling, or try fewer words."))
+                    }
+                } else if (Yield.searchLimited != null && a.there) item(key = "part") {
+                    Row(moves().fillMaxWidth().padding(start = Side, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Txt(t(if (Yield.searchLimited == true) "Some results are missing: rate limited by YouTube" else "Some results are missing: YouTube Music didn't answer"), type(13.5f, 500), Modifier.weight(1f, false), 2) { it.subtle }
+                        Box(Modifier.tap(0.94f, t("Try again")) { Yield.search(Yield.query, true) }.padding(horizontal = 10.dp, vertical = 8.dp)) { Txt(t("Try again"), type(13.5f, 700)) { it.accent } }
+                    }
+                }
                 if (hidden > 0 && a.there) item(key = "ai") {
                     Row(moves().fillMaxWidth().padding(start = Side, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Txt(if (hidden == 1) t("1 result made with AI is hidden") else tf("{0} results made with AI are hidden", hidden), type(13.5f, 500), Modifier.weight(1f, false), 2) { it.subtle }

@@ -17,7 +17,17 @@ object Offline {
 
     fun open() {
         Store.load("downloads.json").map.forEach { (k, v) -> Json(v).let { list[k] = Kept(it["file"].str ?: "", Track.read(it["track"]), it["also"].bool ?: false) } }
+        // Android's backup brings the list to a new phone, but not the songs: what isn't here isn't downloaded.
+        val gone = list.filterValues { it.file.isEmpty() || !File(dir, it.file).isFile }
+        if (gone.isEmpty()) return
+        lost = gone.values.filter { !it.also }.map { it.track }
+        gone.keys.forEach(list::remove)
+        Store.log("downloads: ${gone.size} aren't on this phone any more")
+        save()
     }
+
+    /** What the list had, but this phone doesn't. */
+    var lost: List<Track> = emptyList()
 
     fun has(key: String) = list.containsKey(key)
     val count get() = list.values.count { !it.also }
@@ -31,6 +41,11 @@ object Offline {
     fun download(t: Track, stop: () -> Boolean, part: (Float) -> Unit) {
         if (t.localPath != null || has(t.key)) return
         dir.mkdirs()
+        // (Nobody lets go of it before it's copied.)
+        Yt.holding(t) { fetch(t, stop, part) }
+    }
+
+    private fun fetch(t: Track, stop: () -> Boolean, part: (Float) -> Unit) {
         val name: String
         when (val s = Yt.audio(t)) {
             is Source.Whole -> { name = File(s.path).name; File(s.path).copyTo(File(dir, "$name.part"), true) } // it's in the cache already: just a copy

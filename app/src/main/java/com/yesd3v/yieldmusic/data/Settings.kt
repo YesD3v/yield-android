@@ -22,7 +22,18 @@ data class ColorTheme(val id: String = "", val name: String = "", val main: Stri
 @Immutable
 data class EqCurve(val name: String, val gains: List<Double>) {
     fun json() = obj("Name" to name, "Gains" to gains)
-    companion object { fun read(j: Json) = EqCurve(j["Name"].str ?: "", j["Gains"].list.map { it.num ?: 0.0 }) }
+    companion object { fun read(j: Json) = EqCurve(j["Name"].str ?: "", five(j["Gains"].list.map { it.num ?: 0.0 })) }
+}
+
+/** The desktop has ten bands: what they'd be at the phone's five. */
+fun five(gains: List<Double>): List<Double> {
+    if (gains.size == 5) return gains
+    if (gains.size != 10) return List(5) { 0.0 }
+    return listOf(60.0, 230.0, 910.0, 3600.0, 14000.0).map { hz ->
+        val at = (kotlin.math.log2(hz / 31.25)).coerceIn(0.0, 9.0) // (each of theirs is twice the one before)
+        val i = at.toInt().coerceAtMost(8)
+        (Math.round((gains[i] + (gains[i + 1] - gains[i]) * (at - i)) * 2) / 2.0).coerceIn(-12.0, 12.0)
+    }
 }
 
 /** Speed, pitch, effects and the equalizer: the ones for every song, or one song's own. */
@@ -54,7 +65,7 @@ data class Sound(
         val STYLES = listOf("normal" to "Normal", "slowed" to "Slowed", "slowedreverb" to "Slowed + reverb", "nightcore" to "Nightcore")
         val ROOMS = listOf("room" to "A room", "hall" to "A hall", "space" to "Huge")
         fun read(j: Json): Sound { val d = Sound(); return Sound(j["Speed"].num ?: 1.0, j["Semitones"].num ?: 0.0, j["PitchFollows"].bool ?: false, j["Reverb"].num ?: 0.0, j["Room"].str ?: d.room, j["Orbit"].bool ?: false, j["OrbitSeconds"].num ?: d.orbitSeconds,
-            j["EqEnabled"].bool ?: false, j["EqGains"].list.map { it.num ?: 0.0 }.let { if (it.size == 5) it else d.eqGains }) }
+            j["EqEnabled"].bool ?: false, five(j["EqGains"].list.map { it.num ?: 0.0 })) }
     }
 }
 
@@ -82,6 +93,8 @@ data class Settings(
     val tapSong: String = "play", val eqOwn: List<EqCurve> = emptyList(), val offlineMode: Boolean = false, val downloadLyrics: Boolean = true, val importCheck: Boolean = true, /** The song cache, in MB. 0 keeps none. */ val cacheLimitMb: Int = 300,
     val newMusic: Boolean = true, val newMusicFrom: String = "followed", val showStats: Boolean = false, val showLocal: Boolean = false,
     val updatesAuto: Boolean = false, val skippedUpdate: String? = null,
+    /** How the internet is reached: "system", "none" or "own"; that one's address; and whether only YouTube goes through it. */ val proxyMode: String = "system", val proxy: String = "", val proxyOnlyYoutube: Boolean = false,
+    /** Your own lossless files are played instead of the stream of the same song, and left as they are. */ val lossless: Boolean = false,
     val rest: Map<String, Any?> = emptyMap(),
 ) {
     val halftone get() = look == "halftone"
@@ -99,7 +112,8 @@ data class Settings(
             "MixDots" to mixDots, "MixDynamic" to mixDynamic, "MixNames" to mixNames, "ListDots" to listDots, "ListDynamic" to listDynamic, "ListNames" to listNames, "MixOwn" to mixOwn, "MixImage" to mixImage,
             "GenreDots" to genreDots, "GenreIcons" to genreIcons, "GenreNames" to genreNames, "GenreDynamic" to genreDynamic, "ServiceCorner" to serviceCorner, "ThemeId" to themeId, "OwnThemes" to ownThemes.map { it.json() },
             "BackdropMode" to backdropMode, "BackdropColor1" to backdropColor1, "BackdropColor2" to backdropColor2, "BackdropMotion" to backdropMotion, "DoubleClick" to tapSong, "EqOwn" to eqOwn.map { it.json() },
-            "OfflineMode" to offlineMode, "DownloadLyrics" to downloadLyrics, "ImportCheck" to importCheck, "CacheLimitMb" to cacheLimitMb, "NewMusic" to newMusic, "NewMusicFrom" to newMusicFrom, "ShowStats" to showStats, "ShowLocal" to showLocal, "UpdatesAuto" to updatesAuto, "SkippedUpdate" to skippedUpdate))
+            "OfflineMode" to offlineMode, "DownloadLyrics" to downloadLyrics, "ImportCheck" to importCheck, "CacheLimitMb" to cacheLimitMb, "NewMusic" to newMusic, "NewMusicFrom" to newMusicFrom, "ShowStats" to showStats, "ShowLocal" to showLocal, "UpdatesAuto" to updatesAuto, "SkippedUpdate" to skippedUpdate,
+            "ProxyMode" to proxyMode, "Proxy" to proxy, "ProxyOnlyYoutube" to proxyOnlyYoutube, "Lossless" to lossless))
     }
 
     companion object {
@@ -123,6 +137,7 @@ data class Settings(
                 b("GenreDots", true), b("GenreIcons", true), b("GenreNames", true), b("GenreDynamic", false), b("ServiceCorner", true), j["ThemeId"].str, j["OwnThemes"].list.map(ColorTheme::read),
                 s("BackdropMode", d.backdropMode), s("BackdropColor1", d.backdropColor1), s("BackdropColor2", d.backdropColor2), b("BackdropMotion", false), s("DoubleClick", d.tapSong), j["EqOwn"].list.map(EqCurve::read),
                 b("OfflineMode", false), b("DownloadLyrics", true), b("ImportCheck", true), j["CacheLimitMb"].int ?: d.cacheLimitMb, b("NewMusic", true), s("NewMusicFrom", d.newMusicFrom), b("ShowStats", false), b("ShowLocal", false), b("UpdatesAuto", false), j["SkippedUpdate"].str,
+                s("ProxyMode", d.proxyMode), s("Proxy", ""), b("ProxyOnlyYoutube", false), b("Lossless", false),
                 j.map,
             )
         }

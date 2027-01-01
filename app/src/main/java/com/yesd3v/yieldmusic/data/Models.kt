@@ -83,15 +83,15 @@ private val ONE = listOf(
     "macklemore & ryan lewis", "now, now", "belle & sebastian", "she & him", "sam & dave", "coheed & cambria", "brooks & dunn",
 )
 
-/** "A, B & C feat. D" as its names. */
-fun names(line: String): List<String> {
+/** "A, B & C feat. D" as its names. `marks`: what may be between them. */
+fun names(line: String, marks: List<String> = listOf(", ", " & ", " feat. ", " ft. ")): List<String> {
     val out = ArrayList<String>()
     var rest = line.trim()
     while (rest.isNotEmpty()) {
         val low = rest.lowercase()
         val from = if (low.length != rest.length) 0 else ONE.firstOrNull { low.startsWith(it) && !(rest.getOrNull(it.length)?.isLetterOrDigit() ?: false) }?.length ?: 0
         var cut: Pair<Int, Int>? = null
-        for (m in listOf(", ", " & ", " feat. ", " ft. ")) {
+        for (m in marks) {
             var at = low.indexOf(m, from)
             while (m == " & " && at >= 0 && low.substring(at + 3).let { it.startsWith("the ") || it.startsWith("his ") || it.startsWith("her ") }) at = low.indexOf(m, at + 1)
             if (at >= 0 && (cut == null || at < cut.first)) cut = at to m.length
@@ -191,6 +191,15 @@ data class Listen(val key: String, val spotifyId: String?, val title: String, va
     companion object {
         fun read(j: Json) = Listen(j["Key"].str ?: "", j["SpotifyId"].str, j["Title"].str ?: "", j["Artist"].str ?: "", j["ImageUrl"].str, j["AtUtc"].str ?: "", j["Fraction"].num ?: 0.0, j["Seconds"].num ?: 0.0)
     }
+}
+
+/** Whether it's read from right to left, by its first letter, as Unicode has it. (null: there's no letter in it.) */
+fun rtl(s: String): Boolean? {
+    for (c in s) when (Character.getDirectionality(c)) {
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return true
+        Character.DIRECTIONALITY_LEFT_TO_RIGHT -> return false
+    }
+    return null
 }
 
 /** Letters and digits only, in lower case: how names are compared. */

@@ -28,7 +28,7 @@ object Explore {
             // ".../100x100bb.jpg" says how big.
             val image = art?.takeIf { '/' in it }?.let { "${it.substringBeforeLast('/')}/${size}x${size}bb.${it.substringAfterLast('.')}" }
             val d = released?.takeIf { date }?.let { LocalDate.ofEpochDay(it) }
-            return Tile(TileKind.Named, title, if (d != null) "$artist · ${t(MONTHS[d.monthValue - 1].take(3))} ${d.dayOfMonth}" else artist, image, by = artist)
+            return Tile(TileKind.Named, title, if (d != null) "$artist · ${tf("{0} {1}", t(MONTHS[d.monthValue - 1].take(3)), d.dayOfMonth)}" else artist, image, by = artist)
         }
         companion object { fun read(j: Json) = ChartAlbum(j["title"].str ?: "", j["artist"].str ?: "", j["kind"].str ?: "Album", j["style"].str, j["released"].long, j["art"].str, j["place"].int ?: 0) }
     }

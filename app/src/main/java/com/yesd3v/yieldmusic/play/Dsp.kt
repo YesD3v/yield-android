@@ -22,7 +22,7 @@ data class Fx(
 ) {
     val pitch get() = 2.0.pow(semitones / 12) * if (pitchFollows) speed else 1.0
     val eqWorks get() = eqOn && eq.any { abs(it) > 0.01 }
-    val mayPeak get() = level || reverb > 0 || orbit || eqWorks
+    fun mayPeak(leveled: Boolean) = level && leveled || reverb > 0 || orbit || eqWorks
 }
 
 val BANDS = doubleArrayOf(60.0, 230.0, 910.0, 3600.0, 14000.0)
@@ -72,7 +72,8 @@ class Stretch(rate: Int) {
     fun held(speed: Double, pitch: Double) = if (active) input.frames + mid.frames * speed / pitch else 0.0
 
     /** Fills `out` from `from`; how many samples there were. */
-    fun read(out: FloatArray, want: Int, speed: Double, pitch: Double, from: Line): Int {
+    /** `over`: nothing comes after what's in `from`, so what's too short for another piece goes out as it is. */
+    fun read(out: FloatArray, want: Int, speed: Double, pitch: Double, from: Line, over: Boolean = false): Int {
         val wanted = abs(speed - 1) > 0.001 || abs(pitch - 1) > 0.001
         if (wanted) active = true else if (!active || input.frames == 0 && mid.frames <= 1) { reset(); return from.take(out, 0, want) }
         var done = 0
@@ -85,7 +86,11 @@ class Stretch(rate: Int) {
                 done += from.take(out, done, want - done)
                 break
             }
-            if (!piece(speed / pitch, from)) break
+            if (!piece(speed / pitch, from)) {
+                if (!over || input.frames == 0 && from.frames == 0) break
+                if (from.frames > 0) { val n = from.frames * 2; val i = input.grow(n); from.take(input.data, i, n); input.grown(n) }
+                drain()
+            }
         }
         return done
     }
@@ -384,7 +389,7 @@ class Chain(private val rate: Double) {
             if (fx.reverb <= 0 && r.wet < 0.0005f) room = null
         }
         if (fx.orbit || orbit.amount > 0) orbit.run(f, n, fx.orbit, fx.orbitSeconds)
-        limiter.run(f, n, fx.mayPeak)
+        limiter.run(f, n, fx.mayPeak(lufs != null))
     }
 }
 

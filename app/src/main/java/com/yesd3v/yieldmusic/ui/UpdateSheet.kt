@@ -176,5 +176,5 @@ fun UpdateSheet() = Drawer(Updates.info.takeIf { Updates.shown }, { Updates.show
 @Composable
 fun UpdateRows() = Group {
     SetRow(Icons.AGAIN, "Yield ${BuildConfig.VERSION_NAME}", Updates.status) { if (Updates.looking) Spinner(20.dp) else Pill(t(if (Updates.some) "Open" else "Check now"), h = 36.dp, size = 13.5f, radius = 12.dp) { if (Updates.some) Updates.shown = true else Updates.look(true) } }
-    SwitchRow(Icons.DOWNLOAD, "Download updates by themselves", "On Wi-Fi only. They never go in on their own: you say when", Yield.set.updatesAuto) { Yield.change { copy(updatesAuto = it) }; if (it && Updates.step == Step.Found) Updates.get(true) }
+    SwitchRow(Icons.DOWNLOAD, "Download updates automatically", "On Wi-Fi only. They never go in on their own: you say when", Yield.set.updatesAuto) { Yield.change { copy(updatesAuto = it) }; if (it && Updates.step == Step.Found) Updates.get(true) }
 }

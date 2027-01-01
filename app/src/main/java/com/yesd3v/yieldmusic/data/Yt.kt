@@ -52,6 +52,8 @@ class SongFile(val id: String, val length: Long, val extension: String, seconds:
         private set
     @Volatile var speed = 0.0
     private var closed = false
+    /** When it was asked for. */
+    val since = System.nanoTime()
 
     val complete get() = available >= length
     private val perSecond get() = length / seconds
@@ -160,7 +162,9 @@ object Yt {
     private const val VISITOR_AGENT = "com.google.android.youtube/20.10.38 (Linux; U; ANDROID 11) gzip"
     private const val LOOKUP_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     private const val QUICK_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-    private const val MAX_VISITORS = 8
+    private const val MAX_VISITORS = 5
+    /** How long YouTube isn't asked after it refused, in seconds: longer every time. */
+    private val RESTS = longArrayOf(30, 90, 240, 600, 1200)
 
     private class Stream(val url: String, val itag: Int, val mp4: Boolean, val bitrate: Long, val length: Long, val seconds: Double) {
         val extension get() = if (mp4) "m4a" else "webm"
@@ -237,11 +241,26 @@ object Yt {
     /** A video's audio files, at addresses that were just tried. */
     /** Everyone was turned away a moment ago: for a few seconds YouTube isn't asked again, that would only make it worse. */
     @Volatile private var rest = 0L
-    private val resting get() = System.nanoTime() < rest
+    @Volatile private var rests = 0
+    private val resting get() = rest != 0L && System.nanoTime() < rest
+    private fun refused(): Nothing {
+        if (!resting) {
+            val s = RESTS[rests.coerceAtMost(RESTS.size - 1)]
+            rests++
+            rest = System.nanoTime() + s * 1_000_000_000
+            Store.log("youtube: not asked for songs for $s s")
+        }
+        throw Trouble.Refused()
+    }
+    /** Somebody tapped a song: that's worth a question, though not with every tap. */
+    @Volatile private var asked = 0L
+    fun knock() { if (resting && System.nanoTime() - asked > 12_000_000_000) rest = 0L }
 
     private fun lookUp(id: String): List<Stream> {
         if (resting) throw Trouble.Refused()
+        asked = System.nanoTime()
         var odd: String? = null
+        var signs = 0
         val why = ArrayList<String>()
         for (n in 1..MAX_VISITORS) {
             val visitor = visitor()
@@ -264,12 +283,16 @@ object Yt {
                 val no = refusal(wanted)
                 if (no == null) {
                     if (n > 1) Store.log("youtube: $id: visitor $n was accepted ($why)")
+                    rests = 0
                     return audio
                 }
                 why += no
             } else if (status == "LOGIN_REQUIRED" && "age" in reason.lowercase()) {
                 other("YouTube only plays this for people who are signed in")
-            } else if (status != "LOGIN_REQUIRED") {
+            } else if (status == "LOGIN_REQUIRED") {
+                // It's about this connection, not about who asks: another visitor or two won't change it, and eight of them only make it last.
+                if (++signs >= 2) { Store.log("youtube: $id: wants a sign-in from this connection"); refused() }
+            } else {
                 // The same from a second visitor: it's the video.
                 if (odd == status) other(reason.ifEmpty { status })
                 odd = status
@@ -278,8 +301,7 @@ object Yt {
             dropVisitor(visitor)
         }
         Store.log("youtube: $id: $MAX_VISITORS visitors in a row were refused (${why.distinct()})")
-        rest = System.nanoTime() + 3_500_000_000
-        throw Trouble.Refused()
+        refused()
     }
 
     /** Whether an address really serves its file: null, or why it doesn't. Its end is asked for: refused ones do give the start. */
@@ -291,7 +313,7 @@ object Yt {
     /** Asked as a visitor too: without one, YouTube wants a sign-in from addresses it has seen a lot of. A visitor it still doesn't like is swapped, once or twice. */
     private fun quickAnswer(id: String): Json {
         var answer = Json(null)
-        if (!resting) for (n in 1..3) {
+        if (!resting) for (n in 1..2) {
             val visitor = visitor()
             answer = Net.post(PLAYER, obj("videoId" to id, "contentCheckOk" to true, "racyCheckOk" to true, "context" to obj("client" to obj(
                 "clientName" to "IOS", "clientVersion" to "20.10.4", "deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82", "visitorData" to visitor, "hl" to "en", "gl" to "US"))), "User-Agent" to QUICK_AGENT)
@@ -312,6 +334,8 @@ object Yt {
         try { lookUp(id) } catch (e: Trouble.Down) { Thread.sleep(700); lookUp(id) }
     }
 
+    private class Skipped : IOException("skipped")
+
     /** Downloads into the song, from where it stands up to `end`, a few MB at a time (YouTube slows down single requests for whole files). */
     private fun fetch(url: String, song: SongFile, end: Long, agent: String) {
         val chunk = ByteArray(16 * 1024)
@@ -327,12 +351,17 @@ object Yt {
                     while (song.available <= to) {
                         val n = body.read(chunk)
                         if (n < 0) break
-                        song.append(chunk, n)
+                        try { song.append(chunk, n) } catch (e: IOException) {
+                            // (That's this phone, not the internet.)
+                            throw if (incoming.usableSpace < 4L shl 20) Trouble.NoRoom() else Trouble.Other("couldn't write it: ${e.message}")
+                        }
+                        // Skipped: the rest would only use up data.
+                        if (unwanted(song.id, song.since)) throw Skipped()
                         song.speed = (song.available - from) / max((System.nanoTime() - since) / 1e9, 0.02)
                         speed = song.speed
                     }
                 }
-            } catch (e: Trouble) { throw e } catch (e: IOException) { throw Trouble.Down(e.message ?: "") }
+            } catch (e: Trouble) { throw e } catch (e: Skipped) { throw e } catch (e: IOException) { throw Trouble.Down(e.message ?: "") }
             if (song.available == from) throw Trouble.Down("no data")
         }
     }
@@ -368,11 +397,16 @@ object Yt {
                 fetch(same.url, song, song.length, LOOKUP_AGENT)
                 break
             } catch (e: IOException) { e }
+            if (e is Skipped) {
+                songs.forget(song.id)
+                song.fail(e)
+                return song.drop()
+            }
             Store.log("songs: ${song.id}: stopped at ${song.available / 1024} of ${song.length / 1024} KB: ${e.message}")
             streams.forget(song.id)
             val waits = e is Trouble.Down && System.currentTimeMillis() - since < if (Net.gone) 10_000 else 300_000
             if (!waits) tries++
-            if (tries >= 3 || e is Trouble.Refused) {
+            if (tries >= 3 || e is Trouble.Refused || e is Trouble.NoRoom) {
                 songs.forget(song.id)
                 return song.fail(e)
             }
@@ -382,12 +416,24 @@ object Yt {
         release()
     }
 
+    /** Being copied somewhere, by so many. */
+    private val held = ConcurrentHashMap<String, Int>()
+    fun holding(t: Track, work: () -> Unit) {
+        val id = videoId(t)
+        held.merge(id, 1, Int::plus)
+        try { work() } finally { held.computeIfPresent(id) { _, n -> if (n > 1) n - 1 else null }; release() }
+    }
+    /** Neither playing nor next, and nobody downloads it. (`since`: when it was asked for. It may only be told about in a moment.) */
+    private fun unwanted(id: String, since: Long) = id !in keep && !held.containsKey(id) && told > since
+    @Volatile private var told = 0L
+
     /** Lets go of finished songs that are neither playing nor next. */
-    private fun release() = songs.keep { id, s -> (id in keep || s == null || !s.complete).also { if (!it) s!!.drop() } }
+    private fun release() = songs.keep { id, s -> (id in keep || held.containsKey(id) || s == null || !s.complete).also { if (!it) s!!.drop() } }
 
     /** The playing song and the next one: what isn't let go of. */
     fun nowPlaying(ids: List<String>) {
         keep = ids.toSet()
+        told = System.nanoTime()
         release()
     }
 
@@ -399,6 +445,19 @@ object Yt {
     }
 
     /** The video a song plays, if that's known already. */
+    fun matched(): Map<String, String> = matches.toMap()
+    fun loud(): Map<String, Double> = loudness.toMap()
+    /** What another device of the same person knows already: which video a song is, which one was picked by hand, and how loud they are. What's known here stays. */
+    fun learn(m: Json, p: Json, l: Json) {
+        fun videos(j: Json) = j.map.filterValues { v -> v is String && v.length in 1..20 && v.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' } }
+        videos(m).forEach { (k, v) -> matches.putIfAbsent(k, v as String) }
+        videos(p).forEach { (k, v) -> picked.putIfAbsent(k, v as String) }
+        l.map.forEach { (k, v) -> (v as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { loudness.putIfAbsent(k, it) } }
+        Store.save("matches-v4.json") { matches.toMap() }
+        Store.save("picked.json") { picked.toMap() }
+        Store.save("loudness.json") { loudness.toMap() }
+    }
+
     fun known(t: Track): String? = picked[t.key] ?: t.youtubeId?.takeIf { t.spotifyId == null } ?: matches[t.key]
 
     /** Another upload for a song, picked by hand. */
@@ -411,6 +470,8 @@ object Yt {
     fun audio(t: Track): Source {
         t.localPath?.let { return if (it.startsWith("content:") || File(it).exists()) Source.Whole(it) else other("The file isn't there any more") }
         if (t.title.isBlank()) other("this song isn't available on Spotify any more")
+        // Your own lossless file of it goes before everything else.
+        Local.better(t)?.let { return Source.Whole(it) }
         Offline.find(t.key)?.let { return Source.Whole(it) }
         val id = videoId(t)
         Cache.find(id)?.let { return Source.Whole(it) }
@@ -421,7 +482,7 @@ object Yt {
 
     /** Gets a song ready to start fast. `whole`: its download starts too (the next one in the queue, one that's being touched). */
     fun warm(t: Track, whole: Boolean = false) {
-        if (t.localPath != null || t.title.isEmpty() || Net.gone || warming.get() >= 3 && !whole || Offline.has(t.key)) return
+        if (t.localPath != null || t.title.isEmpty() || Net.gone || warming.get() >= 3 && !whole || Offline.has(t.key) || Local.better(t) != null) return
         warming.incrementAndGet()
         hands.execute {
             try {

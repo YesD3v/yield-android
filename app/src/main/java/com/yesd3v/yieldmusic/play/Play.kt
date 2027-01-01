@@ -79,7 +79,8 @@ object Play : Engine.Listener {
     /** Pause when this song is over. */
     var sleepAfter by mutableStateOf(false)
 
-    private var prefs by mutableStateOf<Map<String, SongPref>>(emptyMap())
+    var prefs by mutableStateOf<Map<String, SongPref>>(emptyMap())
+        private set
     val pref get() = current?.let { prefs[it.key] }
 
     private var controller: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
@@ -135,6 +136,7 @@ object Play : Engine.Listener {
     fun tapped(songs: List<Track>, at: Int) {
         val s = songs.getOrNull(at) ?: return
         if (staysSilent(s)) return
+        Yt.knock()
         when (Yield.set.tapSong) { "only" -> list(listOf(s), 0, true); "next" -> queue(listOf(s), true); "queue" -> queue(listOf(s), false); else -> list(songs, at, false) }
     }
 
@@ -378,10 +380,17 @@ object Play : Engine.Listener {
     fun toggle() {
         val c = current ?: return
         if (!loaded && Ai.hides(c)) return giveWay()
+        Yt.knock()
         if (!loaded || !Engine.ready || Engine.player.mediaItemCount == 0 || Engine.player.playerError != null) return start(c, resumeAt, false)
         wake()
         Engine.player.playWhenReady = !Engine.player.playWhenReady
         saveSoon()
+    }
+    /** Play, and nothing else: pressed while a song still loads it goes on loading. */
+    fun on() {
+        val p = if (loaded && Engine.ready) Engine.player else return toggle()
+        if (p.playWhenReady && p.playerError == null && p.playbackState != androidx.media3.common.Player.STATE_ENDED && p.playbackState != androidx.media3.common.Player.STATE_IDLE) return
+        toggle()
     }
     fun pause() { if (Engine.ready) Engine.player.pause() }
 
@@ -491,6 +500,8 @@ object Play : Engine.Listener {
     private fun songSound() {
         sound()
         val c = current ?: return
+        // (A lossless file is left as it is.)
+        if (Local.lossless(c) != null) { Engine.effects.lufs = null; return }
         Engine.effects.lufs = Yt.loudnessOf(c)
         if (Engine.effects.lufs == null) Yield.later(1500) { if (current === c) Engine.effects.lufs = Yt.loudnessOf(c) }
     }
@@ -507,6 +518,11 @@ object Play : Engine.Listener {
         prefs = if (new.empty) prefs - c.key else prefs + (c.key to new)
         Store.save("songs.json") { prefs.mapValues { it.value.json() } }
     }
+
+    fun prefsJson() = prefs.mapValues { it.value.json() }
+    /** What was set for single songs on another device. What's set here stays. */
+    fun bringPrefs(j: Json) = putPrefs(j.map.mapValues { SongPref.read(Json(it.value)) }.filterValues { !it.empty } + prefs)
+    fun putPrefs(all: Map<String, SongPref>) { prefs = all; Store.save("songs.json") { prefsJson() }; sound() }
 
     // ---------------------------------------------------------------- sleep
 
@@ -597,9 +613,19 @@ object Stats {
         if (since.isEmpty()) since = Store.now()
         seconds += at
         if (at >= 30 || part >= 0.5) { plays++; songs += t.key }
-        val s = songs.toList()
-        Store.save("listening-stats.json") { obj("Since" to since, "Seconds" to seconds, "Plays" to plays, "Songs" to s) }
+        save()
     }
+    private fun save() { val now = json(); Store.save("listening-stats.json") { now } }
+    fun json(): Map<String, Any?> { open(); return obj("Since" to since, "Seconds" to seconds, "Plays" to plays, "Songs" to songs.toList()) }
+    /** What was heard on another device. (The larger of the two: the same can come twice.) */
+    fun bring(j: Json) {
+        open()
+        seconds = maxOf(seconds, j["Seconds"].num ?: 0.0); plays = maxOf(plays, j["Plays"].long ?: 0)
+        j["Since"].str?.takeIf { it.isNotEmpty() && (since.isEmpty() || it < since) }?.let { since = it }
+        j["Songs"].list.mapNotNullTo(songs) { it.str }
+        save()
+    }
+    fun put(j: Json) { open(); since = j["Since"].str ?: ""; seconds = j["Seconds"].num ?: 0.0; plays = j["Plays"].long ?: 0; songs.clear(); j["Songs"].list.mapNotNullTo(songs) { it.str }; save() }
 }
 
 /** The lyrics of what's playing. */

@@ -111,6 +111,8 @@ fun PageScreen(o: Open) {
     }) {
         item(key = "head") {
             val field by animateDpAsState(if (finding) 62.dp else 0.dp, springy(380f, 0.86f), label = "find")
+            // (In one box: what a list's item is made of stands one under the other otherwise, and the field ended up under the songs.)
+            Box(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 val key = "page:${o.number}"
                 if (album) {
@@ -148,8 +150,11 @@ fun PageScreen(o: Open) {
                         }
                     }
                 }
+                // What's under the cover moved down by as much as the field takes, and so do the songs.
+                if (!album) Spacer(Modifier.height(field.coerceAtLeast(0.dp)))
             }
             if (field > 2.dp) Box(Modifier.padding(top = inset + 58.dp).height(field).fillMaxWidth().padding(horizontal = 14.dp).graphicsLayer { alpha = (field.value / 62f).coerceIn(0f, 1f); clip = false }, Alignment.Center) { FindField(o) }
+            }
         }
         standIn(a) { Column(Modifier.graphicsLayer { translationY = if (album) 0f else (-44).dp.toPx() }) { o.progress?.let { (a, b) -> Txt(tf("{0} of {1} songs", a, b), type(13f, 600), Modifier.padding(start = Side, bottom = 10.dp)) { it.subtle } }; GhostRows(8, album) } }
         if (page != null) {
@@ -217,7 +222,7 @@ private fun Buttons(o: Open) {
 private fun ArtistScreen(o: Open) {
     val page = o.page
     val state = rememberLazyListState()
-    val name = page?.title ?: o.name
+    val name = page?.title?.ifEmpty { null } ?: o.name
     val density = LocalDensity.current
     val light = LocalColors.current.p.light
     val edge = with(density) { 300.dp.toPx() }

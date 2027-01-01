@@ -205,7 +205,7 @@ private fun Player(s: Track) {
             // Their head: the song, small, next to its cover.
             if (m > 0.01f) Row(Modifier.fillMaxWidth().padding(top = top + 30.dp, start = 22.dp + 56.dp + 13.dp, end = 12.dp).height(56.dp).graphicsLayer { alpha = ((m - 0.4f) / 0.6f).coerceIn(0f, 1f); translationY = (1 - m) * 26.dp.toPx() }, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(17f, 700), Modifier.weight(1f, false)); Marks(s) }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(17f, 700), Modifier.weight(1f, false)); Marks(s); LosslessMark(s) }
                     Moving(s.artist, type(14.5f, 500), Modifier.padding(top = 1.dp).tap(0.97f, s.artist) { artistOf(s) }) { it.subtle }
                 }
                 Box(Modifier.size(44.dp).tap(0.8f, t(if (Yield.isLiked(s)) "Remove from Liked Songs" else "Add to Liked Songs")) { Yield.toggleLike(s) }, Alignment.Center) { Heart(Yield.isLiked(s), 24.dp) { it.text } }
@@ -335,7 +335,7 @@ private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () ->
         } else Row(Modifier.fillMaxWidth().height(66.dp).graphicsLayer { alpha = (1 - m * 1.8f).coerceIn(0f, 1f); translationY = -m * 40.dp.toPx() }, verticalAlignment = Alignment.CenterVertically) {
             if (m < 0.6f) {
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(23f, 700, true, 1.08f, 1.22f), Modifier.weight(1f, false)); Marks(s, 8.dp) }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(23f, 700, true, 1.08f, 1.22f), Modifier.weight(1f, false)); Marks(s, 8.dp); LosslessMark(s, 8.dp) }
                     Moving(s.artist, type(17f, 500), Modifier.padding(top = 1.dp).tap(0.97f, s.artist) { artistOf(s) }) { it.subtle }
                 }
                 Spacer(Modifier.width(8.dp))

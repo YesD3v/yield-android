@@ -176,12 +176,12 @@ fun AppearancePage() {
             if (s.backdropMode != "color") SlideRow(Icons.PALETTE, "Tint", "How strongly the cover's own colors tint it", s.backdropTint, 0.0, 100.0, 1.0, { "${it.toInt()}%" }) { v -> Yield.change { copy(backdropTint = v) } }
             SlideRow(Icons.SUN, "Brightness", "Darker is easier to read; brighter shows more of the cover", s.backdropBrightness, 0.0, 100.0, 1.0, { "${it.toInt()}%" }) { v -> Yield.change { copy(backdropBrightness = v) } }
             Only(s.backdropMode != "color") { SwitchRow(Icons.LAYERS, "Motion", "The background drifts slowly, like it's alive", s.backdropMotion) { Yield.change { copy(backdropMotion = it) } } }
-            Only(s.backdropTint != 50.0 || s.backdropBrightness != 50.0 || s.backdropMotion) { SetRow(Icons.UNDO, t("Start over"), t("Put these back how they came")) { Pill(t("Reset"), h = 36.dp, size = 13.5f) { Yield.change { copy(backdropTint = 50.0, backdropBrightness = 50.0, backdropMotion = false) } } } }
+            Only(s.backdropTint != 50.0 || s.backdropBrightness != 50.0 || s.backdropMotion) { SetRow(Icons.UNDO, t("Reset to default"), t("Restores the original settings of this section")) { Pill(t("Reset"), h = 36.dp, size = 13.5f) { Yield.change { copy(backdropTint = 50.0, backdropBrightness = 50.0, backdropMotion = false) } } } }
         }
         Group {
             ChoiceRow(Icons.SUN, "Dark or light", "The player stays dark", s.lightMode, listOf("dark" to "Dark", "light" to "Light", "windows" to "Same as the system")) { Yield.change { copy(lightMode = it) } }
             ChoiceRow(Icons.TUNE, "Visualizer on Home", "Moves with what plays, in your color", s.homeVisual, listOf("wave" to "Waves", "bars" to "Bars", "dots" to "Dots")) { Yield.change { copy(homeVisual = it) } }
-            ChoiceRow(Icons.VOLUME, "Next to the playing song", "In lists and in the queue", s.playingMark, listOf("wave" to "Waveform", "bars" to "Bars", "speaker" to "Speaker")) { Yield.change { copy(playingMark = it) } }
+            ChoiceRow(Icons.VOLUME, "Playing indicator", "In lists and in the queue", s.playingMark, listOf("wave" to "Waveform", "bars" to "Bars", "speaker" to "Speaker")) { Yield.change { copy(playingMark = it) } }
             SlideRow(Icons.PICTURE, "Cover in the player", "How much of the room it takes", s.coverSize, 50.0, 100.0, 5.0, { "${it.toInt()}%" }) { v -> Yield.change { copy(coverSize = v) } }
         }
         Group {
