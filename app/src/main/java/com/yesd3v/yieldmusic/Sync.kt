@@ -510,9 +510,10 @@ object Sync {
                 save(); push()
             }
             !j["plays"].isNull -> if (d.library.on) plays(j["plays"], name)
+            // (Before the place in the song: orders can have one in them, too.)
+            !j["do"].isNull -> if (d.remote.on) { obey(j); tellNow(false) }
             !j["now"].isNull -> if (d.remote.on) { there = there + (name to read(j["now"])); if (name == driving) { jumps++; Stage.turned() } }
             !j["at"].isNull -> there[name]?.let { there = there + (name to it.copy(at = j["at"].num ?: 0.0, playing = j["playing"].bool ?: it.playing, since = SystemClock.elapsedRealtime())); if (name == driving) jumps++ }
-            !j["do"].isNull -> if (d.remote.on) { obey(j); tellNow(false) }
         }
     }
 
