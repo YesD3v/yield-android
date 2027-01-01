@@ -160,6 +160,8 @@ class Wire(private val around: () -> Nearby.Around, peers: List<Peer>, private v
         s.soTimeout = 50_000
         val line = Line(s, rank)
         val old = lock.withLock {
+            // It may have been let go of while they shook hands.
+            if (peers.none { it.name == p.name }) return false
             // Both may have called at once. Each of them keeps the same one of the two.
             val l = lines[p.name]
             if (l != null && System.nanoTime() - l.since < 4_000_000_000 && l.rank > rank || stopped) return false
