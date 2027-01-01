@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Item
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.Track
@@ -65,12 +66,12 @@ private val ROW = 60.dp
 fun QueueView(low: Dp) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val played = Play.history.asReversed()
-    val real = Play.coming(400)
+    val played = Stage.history.asReversed()
+    val real = Stage.coming(400)
     /** While one is dragged: the order as it would be. */
     var order by remember { mutableStateOf<List<Pair<String, Play.Coming>>?>(null) }
     // (The same song can come more than once. Counted from the end, so the others keep their names when the first is played.)
-    val named = remember(Play.version) { val times = HashMap<String, Int>(); real.asReversed().map { c -> val n = times.merge(c.song.key, 1, Int::plus)!!; "next ${c.song.key} $n" to c }.asReversed() }
+    val named = remember(Stage.version) { val times = HashMap<String, Int>(); real.asReversed().map { c -> val n = times.merge(c.song.key, 1, Int::plus)!!; "next ${c.song.key} $n" to c }.asReversed() }
     val coming = order ?: named
     val now by rememberUpdatedState(coming)
     val list = rememberLazyListState(if (played.isEmpty()) 0 else played.size + 1)
@@ -78,7 +79,7 @@ fun QueueView(low: Dp) {
     var off by remember { mutableFloatStateOf(0f) }
     var from by remember { mutableStateOf(0) }
     val rubber = rememberRubber()
-    val finding = Play.looking && coming.isEmpty()
+    val finding = Stage.looking && coming.isEmpty()
 
     fun swap() {
         val info = list.layoutInfo.visibleItemsInfo
@@ -114,17 +115,17 @@ fun QueueView(low: Dp) {
             }, list, PaddingValues(top = 8.dp, bottom = low + 26.dp), overscrollEffect = rubber) {
                 if (played.isNotEmpty()) {
                     item(key = "past") { Label(t("Recently played")) }
-                    itemsIndexed(played, key = { i, s -> "past ${s.key} ${played.size - i}" }) { _, s -> Line(s, Modifier.animateItem(), 0.55f, { Play.list(listOf(s), 0, true) }, { Yield.menu(s, at = it) }) { IconButton(Icons.DOTS_THREE, t("More"), box = 46.dp, icon = 19.dp) { Yield.menu(s) } } }
+                    itemsIndexed(played, key = { i, s -> "past ${s.key} ${played.size - i}" }) { _, s -> Line(s, Modifier.animateItem(), 0.55f, { Stage.list(listOf(s), 0, true) }, { Yield.menu(s, at = it) }) { IconButton(Icons.DOTS_THREE, t("More"), box = 46.dp, icon = 19.dp) { Yield.menu(s) } } }
                 }
                 item(key = "head") {
                     Row(Modifier.fillMaxWidth().animateItem().padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Label(t(if (finding || coming.firstOrNull()?.second?.let(Play::isFound) == true) "Songs you might like" else "Up next"), Modifier.weight(1f))
+                        Label(t(if (finding || coming.firstOrNull()?.second?.let(Stage::isFound) == true) "Songs you might like" else "Up next"), Modifier.weight(1f))
                         // Songs like these go on when it runs out.
                         val on = Yield.set.taste.keepPlaying
                         IconButton(Icons.SPARK, t("Keep playing"), box = 42.dp, icon = 20.dp, on = on) { Yield.change { copy(taste = taste.copy(keepPlaying = !taste.keepPlaying)) }; Yield.tell(t(if (Yield.set.taste.keepPlaying) "When the queue runs out, songs picked for you go on" else "The music stops when the queue runs out")) }
                         if (coming.isNotEmpty()) {
-                            IconButton(Icons.NEW_LIST, t("Save the queue as a playlist"), box = 42.dp, icon = 20.dp) { Yield.player = false; Yield.edit(null, listOfNotNull(Play.current) + coming.map { it.second.song }) }
-                            IconButton(Icons.REMOVE, t("Clear the queue"), box = 42.dp, icon = 19.dp) { Play.clear() }
+                            IconButton(Icons.NEW_LIST, t("Save the queue as a playlist"), box = 42.dp, icon = 20.dp) { Yield.player = false; Yield.edit(null, listOfNotNull(Stage.current) + coming.map { it.second.song }) }
+                            IconButton(Icons.REMOVE, t("Clear the queue"), box = 42.dp, icon = 19.dp) { Stage.clear() }
                         }
                     }
                 }
@@ -133,11 +134,11 @@ fun QueueView(low: Dp) {
                 itemsIndexed(coming, key = { _, c -> c.first }) { i, (key, c) ->
                     val mine = held == key
                     val lift by animateFloatAsState(if (mine) 1f else 0f, springy(), label = "lift")
-                    Wiped(Modifier.zIndex(if (mine) 1f else 0f).then(if (mine) Modifier else Modifier.animateItem()).graphicsLayer { translationY = if (mine) off else 0f; val k = 1 + 0.025f * lift; scaleX = k; scaleY = k }, lift, { Play.takeOut(c) }) {
-                        Line(c.song, Modifier, 1f, { Play.play(c) }, { Yield.menu = Yield.Menu(Yield.songItems(c.song, null) + Item.Line + Item.Do(Icons.MINUS, t("Take it out of the queue"), red = true) { Play.takeOut(c) }, c.song.title, c.song.artist, c.song.album, Yield.coverOf(c.song), at = it) }, Play.isPick(c.song) || Play.isFound(c) && i > 0 && !Play.isFound(coming[i - 1].second)) {
+                    Wiped(Modifier.zIndex(if (mine) 1f else 0f).then(if (mine) Modifier else Modifier.animateItem()).graphicsLayer { translationY = if (mine) off else 0f; val k = 1 + 0.025f * lift; scaleX = k; scaleY = k }, lift, { Stage.takeOut(c) }) {
+                        Line(c.song, Modifier, 1f, { Stage.play(c) }, { Yield.menu = Yield.Menu(Yield.songItems(c.song, null) + Item.Line + Item.Do(Icons.MINUS, t("Take it out of the queue"), red = true) { Stage.takeOut(c) }, c.song.title, c.song.artist, c.song.album, Yield.coverOf(c.song), at = it) }, Stage.isPick(c.song) || Stage.isFound(c) && i > 0 && !Stage.isFound(coming[i - 1].second)) {
                             Box(Modifier.size(48.dp, ROW).pointerInput(key) {
                                 detectDragGestures(onDragStart = { from = now.indexOfFirst { it.first == key }; order = now; held = key; off = 0f },
-                                    onDragEnd = { val to = now.indexOfFirst { it.first == key }; val was = off; held = null; off = 0f; if (to >= 0 && to != from) Play.move(from, to); order = null; scope.launch { was } },
+                                    onDragEnd = { val to = now.indexOfFirst { it.first == key }; val was = off; held = null; off = 0f; if (to >= 0 && to != from) Stage.move(from, to); order = null; scope.launch { was } },
                                     onDragCancel = { held = null; off = 0f; order = null }) { p, d -> p.consume(); off += d.y; swap() }
                             }, Alignment.Center) { Ico(Icons.HANDLE, 22.dp) { it.faint } }
                         }
@@ -156,7 +157,7 @@ private fun Label(text: String, modifier: Modifier = Modifier) = Txt(text, type(
 private fun Line(s: Track, modifier: Modifier, shown: Float, act: () -> Unit, held: (androidx.compose.ui.geometry.Rect) -> Unit, found: Boolean = false, tail: @Composable () -> Unit) {
     val gray = Yield.silent(s)
     Row(modifier.fillMaxWidth().height(ROW).padding(start = 22.dp, end = 8.dp).graphicsLayer { alpha = shown }, verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).height(ROW).tap(0.98f, "${s.title}, ${s.artist}", held, act = { if (!Play.staysSilent(s)) act() }), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).height(ROW).tap(0.98f, "${s.title}, ${s.artist}", held, act = { if (!Stage.staysSilent(s)) act() }), verticalAlignment = Alignment.CenterVertically) {
             SongCover(s, SmallShape, Modifier.size(46.dp).gray(gray))
             Column(Modifier.weight(1f).padding(start = 13.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) { Txt(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray)); Marks(s, gray = gray) }

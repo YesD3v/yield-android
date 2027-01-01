@@ -48,6 +48,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.yesd3v.yieldmusic.Stage
+import com.yesd3v.yieldmusic.Sync
 import com.yesd3v.yieldmusic.Releases
 import com.yesd3v.yieldmusic.Tab
 import com.yesd3v.yieldmusic.View
@@ -57,7 +59,6 @@ import com.yesd3v.yieldmusic.data.Spot
 import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
-import com.yesd3v.yieldmusic.play.Play
 import kotlin.random.Random
 
 /** Home: one button for everything that's yours, the sound itself flowing out of it, and under it what was picked for you. */
@@ -85,7 +86,7 @@ private fun HomeTop() {
     Column {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(start = Side, end = 16.dp)) {
             // As big as fits next to the two buttons.
-            val room = with(LocalDensity.current) { (maxWidth - if (com.yesd3v.yieldmusic.Sync.players.isNotEmpty()) 164.dp else 112.dp).toPx() }
+            val room = with(LocalDensity.current) { (maxWidth - if (Sync.driving != null || Sync.players.isNotEmpty()) 164.dp else 112.dp).toPx() }
             val size = remember(my, mix, room) { val w = m.measure("$my $mix", type(60f, 700, true, 1.3f, 1.1f), softWrap = false).size.width; (60f * room / w).coerceAtMost(60f) }
             val style = type(size, 700, true, 1.3f, 1.1f)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -93,7 +94,7 @@ private fun HomeTop() {
                 Txt(mix, style, Modifier.weight(1f)) { it.accent }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassButton(Icons.ROUND, t("Get new picks"), busy = Yield.homeBusy) { if (Yield.cutOff) Yield.tell(t("No internet")) else Yield.buildHome(Random.nextLong()) }
-                    if (com.yesd3v.yieldmusic.Sync.players.isNotEmpty()) GlassButton(Icons.COMPUTER, t("Devices")) { openDevices() }
+                    if (Sync.driving != null || Sync.players.isNotEmpty()) { var at by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }; GlassButton(iconOfDevice(Sync.driven), t("Devices"), Modifier.whereIs { at = it }, on = Sync.driving != null) { openDevices(at) } }
                     GlassButton(Icons.SETTINGS, t("Settings")) { Yield.go(View.Setting("")) }
                 }
             }
@@ -102,7 +103,7 @@ private fun HomeTop() {
             val colors = LocalColors.current
             Box(Modifier.size(66.dp).tap(0.92f, t("Play all your mixes, shuffled")) {
                 val all = Yield.home.myMix
-                if (all.isEmpty()) Yield.tell(t("Play or like a few songs first, and your mixes appear here")) else Play.all(all, true)
+                if (all.isEmpty()) Yield.tell(t("Play or like a few songs first, and your mixes appear here")) else Stage.all(all, true)
             }.drawBehind {
                 Pulse.frame
                 drawCircle(colors.p.accent.copy(alpha = 0.16f), 33.dp.toPx() + 9.dp.toPx() * Pulse.beat)
@@ -231,7 +232,7 @@ private fun WhatsHot() {
             Row(Modifier.weight(1f).tap(0.98f, t("What's hot")) { Yield.openHot() }, verticalAlignment = Alignment.CenterVertically) { Heading(t("What's hot"), Modifier.weight(1f, false), 22f); Ico(Icons.RIGHT, 18.dp, Modifier.padding(start = 4.dp, top = 2.dp)) { it.subtle } }
             // (They have their place before there's anything to play.)
             val on by animateFloatAsState(if (songs.isNotEmpty()) 1f else 0f, glide(280), label = "hot buttons")
-            Row(Modifier.graphicsLayer { alpha = on }) { GlassButton(Icons.PLAY, t("Play them all"), icon = 18.dp) { Play.all(Yield.hot, false) }; Spacer(Modifier.width(8.dp)); GlassButton(Icons.SHUFFLE, t("Shuffle play"), icon = 19.dp) { Play.all(Yield.hot, true) } }
+            Row(Modifier.graphicsLayer { alpha = on }) { GlassButton(Icons.PLAY, t("Play them all"), icon = 18.dp) { Stage.all(Yield.hot, false) }; Spacer(Modifier.width(8.dp)); GlassButton(Icons.SHUFFLE, t("Shuffle play"), icon = 19.dp) { Stage.all(Yield.hot, true) } }
         }
         Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState(), overscrollEffect = rememberRubber()).padding(horizontal = Side), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (l in Yield.explore.lists) Chip(t(l.name), Yield.hotId == l.id) { Yield.loadHot(l.id) }

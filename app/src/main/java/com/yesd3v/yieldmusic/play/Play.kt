@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Sync
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.*
@@ -184,7 +185,7 @@ object Play : Engine.Listener {
         busy = !Engine.player.isPlaying && Engine.player.playWhenReady
         songSound()
         version++
-        LyricsNow.load(t, t.duration)
+        if (!Stage.far) LyricsNow.load(t, t.duration)
         saveSoon()
         next()
         if (endsHere()) findMore()
@@ -408,9 +409,9 @@ object Play : Engine.Listener {
     fun radio(s: Track) {
         val n = Yield.working(tf("Starting a radio from “{0}”", s.title))
         val rules = Yield.set.taste
-        Yield.work({ val id = Yt.videoId(s); listOf(s) + Ytm.radio(id, null, 100).filter { it.youtubeId != id && rules.allows(it) } }) { r -> Yield.drop(n); r.onSuccess { list(it, 0, true) }.onFailure { Yield.fail(t("Couldn't start the radio"), it) } }
+        Yield.work({ val id = Yt.videoId(s); listOf(s) + Ytm.radio(id, null, 100).filter { it.youtubeId != id && rules.allows(it) } }) { r -> Yield.drop(n); r.onSuccess { Stage.list(it, 0, true) }.onFailure { Yield.fail(t("Couldn't start the radio"), it) } }
     }
-    fun artistMix(r: Pair<String?, String?>) = Yield.work({ Ytm.radio(r.first, r.second, 100) }) { g -> g.onSuccess { list(it, 0, true) }.onFailure { Yield.fail(t("Couldn't start the radio"), it) } }
+    fun artistMix(r: Pair<String?, String?>) = Yield.work({ Ytm.radio(r.first, r.second, 100) }) { g -> g.onSuccess { Stage.list(it, 0, true) }.onFailure { Yield.fail(t("Couldn't start the radio"), it) } }
 
     // ---------------------------------------------------------------- what the player says
 
@@ -425,7 +426,7 @@ object Play : Engine.Listener {
 
     override fun onLength(seconds: Double) {
         if (seconds > 1) length = seconds
-        current?.let { LyricsNow.load(it, seconds) }
+        if (!Stage.far) current?.let { LyricsNow.load(it, seconds) }
     }
 
     /** The next song took over by itself. */
@@ -514,8 +515,10 @@ object Play : Engine.Listener {
     val soundNow get() = ownSound ?: Yield.set.sound
     fun ownSound(on: Boolean) { pref { it.copy(sound = if (on) Yield.set.sound else null) }; sound() }
 
-    fun pref(f: (SongPref) -> SongPref) {
-        val c = current ?: return
+    fun prefOf(t: Track?) = t?.let { prefs[it.key] }
+    fun pref(f: (SongPref) -> SongPref) = pref(current, f)
+    fun pref(of: Track?, f: (SongPref) -> SongPref) {
+        val c = of ?: return
         val new = f(prefs[c.key] ?: SongPref(c.title, c.artist))
         prefs = if (new.empty) prefs - c.key else prefs + (c.key to new)
         Store.save("songs.json") { prefs.mapValues { it.value.json() } }
@@ -585,7 +588,7 @@ object Play : Engine.Listener {
         current = c
         dropTurnedDown(Not.rules)
         version++
-        LyricsNow.load(c, c.duration)
+        if (!Stage.far) LyricsNow.load(c, c.duration)
         Yt.warm(c, whole = true) // so pressing play starts at once
     }
 
@@ -686,14 +689,16 @@ object LyricsNow {
     }
     private fun kotlinx.coroutines.CoroutineScope.launchIf(still: () -> Boolean, act: () -> Unit) = Engine.post { if (still()) act() }
 
-    fun missed() { if (down) Play.current?.let { load(it, Play.length) } }
+    fun missed() { if (down) Stage.current?.let { load(it, Stage.length) } }
+    /** Nothing is on. */
+    fun forget() { job?.cancel(); of = ""; all = emptyList(); pick = 0; translated = emptyList(); busy = false; down = false }
 
     /** Which of the lyrics found show: this song's own choice, else the place Settings says to look first. */
-    private fun choose() { val want = Play.pref?.from ?: Yield.set.lyricsFirst; pick = all.indexOfFirst { it.source == want }.coerceAtLeast(0) }
-    fun choose(at: Int) { pick = at; Play.pref { it.copy(from = all.getOrNull(at)?.source) }; translate() }
+    private fun choose() { val want = Play.prefOf(Stage.current)?.from ?: Yield.set.lyricsFirst; pick = all.indexOfFirst { it.source == want }.coerceAtLeast(0) }
+    fun choose(at: Int) { pick = at; Play.pref(Stage.current) { it.copy(from = all.getOrNull(at)?.source) }; translate() }
 
-    val shift get() = (Play.pref?.shift ?: 0) / 1000.0
-    fun shift(by: Double) = Play.pref { it.copy(shift = if (by == 0.0) 0 else it.shift + Math.round(by * 1000).toInt()) }
+    val shift get() = (Play.prefOf(Stage.current)?.shift ?: 0) / 1000.0
+    fun shift(by: Double) = Play.pref(Stage.current) { it.copy(shift = if (by == 0.0) 0 else it.shift + Math.round(by * 1000).toInt()) }
 
     var translating by mutableStateOf(false)
         private set

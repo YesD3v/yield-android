@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Downloads
 import com.yesd3v.yieldmusic.Item
 import com.yesd3v.yieldmusic.LibItem
@@ -57,7 +58,6 @@ import com.yesd3v.yieldmusic.data.Offline
 import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icon
 import com.yesd3v.yieldmusic.look.Icons
-import com.yesd3v.yieldmusic.play.Play
 
 private class Sect(val key: String, val icon: Icon, val name: String, val view: View)
 private val SECTS = listOf(Sect("playlists", Icons.PLAYLIST, "Playlists", View.Shelf("playlists")), Sect("artists", Icons.SINGER, "Artists", View.Shelf("artists")), Sect("albums", Icons.COVERS, "Albums", View.Shelf("albums")),
@@ -120,8 +120,8 @@ fun LibTile(i: LibItem, key: String, modifier: Modifier = Modifier, small: Boole
     val shape = if (round) CircleShape else CoverShape
     val radius = with(LocalDensity.current) { if (round) 300.dp.toPx() else 14.dp.toPx() }
     val (ai, gray) = Yield.ai(i) to Yield.silent(i)
-    Column(modifier.tap(0.965f, i.title, held = { Yield.menu(i, at?.boundsInRoot() ?: it) }) { tap?.invoke() ?: if (i.song != null) Play.list(listOf(i.song), 0, true) else openItem(i, key, 540) }, horizontalAlignment = if (small || round) Alignment.CenterHorizontally else Alignment.Start) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).onPlaced { at = it }.spot(key, radius)) { LibCover(i, shape, Modifier.fillMaxSize().gray(gray), 540); if (ai != null && i.song == null) AiChip(ai, Modifier.align(if (round) Alignment.TopCenter else Alignment.TopStart)); if (i.song != null && Play.current?.key == i.song.key) Playing(shape) }
+    Column(modifier.tap(0.965f, i.title, held = { Yield.menu(i, at?.boundsInRoot() ?: it) }) { tap?.invoke() ?: if (i.song != null) Stage.list(listOf(i.song), 0, true) else openItem(i, key, 540) }, horizontalAlignment = if (small || round) Alignment.CenterHorizontally else Alignment.Start) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).onPlaced { at = it }.spot(key, radius)) { LibCover(i, shape, Modifier.fillMaxSize().gray(gray), 540); if (ai != null && i.song == null) AiChip(ai, Modifier.align(if (round) Alignment.TopCenter else Alignment.TopStart)); if (i.song != null && Stage.current?.key == i.song.key) Playing(shape) }
         val align = if (small || round) TextAlign.Center else TextAlign.Start
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) { Txt(i.title, type(if (small) 13f else 14.5f, 700, align = align), Modifier.weight(1f, false).gray(gray)); if (i.song != null) Marks(i.song, 5.dp, gray) }
         if (!small) Txt(i.subtitle, type(12.5f, 500, align = align), Modifier.padding(top = 1.dp).gray(gray)) { it.subtle }
@@ -242,7 +242,7 @@ fun ShelfPage(v: View.Shelf) {
                 head()
                 item(key = "rows") { Column { for (s in SECTS) if (s.key in setOf("playlists", "artists", "albums", "songs")) { Go(s.icon, t(s.name)) { Yield.go(if (s.key == "songs") View.Downloads else View.Shelf(s.key, true), name = t(s.name)) } } } }
                 if (recent.isNotEmpty()) { item(key = "recent") { Heading(t("Recently downloaded"), Modifier.padding(start = Side, end = Side, top = 28.dp, bottom = 14.dp), 22f) }; itemsIndexed(recent.chunked(2), key = { _, p -> p[0].key }) { r, p -> Pair(p, "down/$r") } }
-                else if (songs.isNotEmpty()) { item(key = "recent") { Heading(t("Recently downloaded"), Modifier.padding(start = Side, end = Side, top = 28.dp, bottom = 8.dp), 22f) }; itemsIndexed(songs.take(30), key = { _, s -> s.key }) { i, s -> SongRow(s, null) { Play.tapped(songs, i) } } }
+                else if (songs.isNotEmpty()) { item(key = "recent") { Heading(t("Recently downloaded"), Modifier.padding(start = Side, end = Side, top = 28.dp, bottom = 8.dp), 22f) }; itemsIndexed(songs.take(30), key = { _, s -> s.key }) { i, s -> SongRow(s, null) { Stage.tapped(songs, i) } } }
                 else item { Nothing(Icons.DOWNLOAD, t("Nothing downloaded yet"), t("Songs, albums and playlists you download play without the internet.")) }
             }
         }
@@ -251,7 +251,7 @@ fun ShelfPage(v: View.Shelf) {
             Page(state, over = bar) {
                 head()
                 item(key = "play") { PlayRow(songs) }
-                itemsIndexed(songs, key = { _, s -> s.key }) { i, s -> Column { SongRow(s, null) { Play.tapped(songs, i) }; RowLine(false) } }
+                itemsIndexed(songs, key = { _, s -> s.key }) { i, s -> Column { SongRow(s, null) { Stage.tapped(songs, i) }; RowLine(false) } }
             }
         }
         "artists" -> {
@@ -298,6 +298,6 @@ fun Go(i: Icon, text: String, about: String = "", act: () -> Unit) {
 /** Play and shuffle, for a list. */
 @Composable
 fun PlayRow(songs: List<com.yesd3v.yieldmusic.data.Track>) = Row(Modifier.fillMaxWidth().padding(horizontal = Side, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    Pill(t("Play"), Icons.PLAY, Modifier.weight(1f), true, 46.dp) { Play.all(songs, false) }
-    Pill(t("Shuffle"), Icons.SHUFFLE, Modifier.weight(1f), false, 46.dp) { Play.all(songs, true) }
+    Pill(t("Play"), Icons.PLAY, Modifier.weight(1f), true, 46.dp) { Stage.all(songs, false) }
+    Pill(t("Shuffle"), Icons.SHUFFLE, Modifier.weight(1f), false, 46.dp) { Stage.all(songs, true) }
 }

@@ -48,7 +48,7 @@ object Carry {
     val KINDS = listOf("liked" to "Liked songs", "playlists" to "Playlists", "saved" to "Saved albums and playlists", "following" to "Artists you follow", "history" to "Plays in your history", "settings" to "Settings and look")
 
     /** The settings that go along. (What isn't here belongs to the phone, or only remembers something.) Lists of one's own grow, the others are replaced. */
-    val TAKEN = listOf("Look", "PlayLook", "LookColorMode", "LookColor", "LightMode", "Language", "BackdropTint", "BackdropBrightness", "BackdropMode", "BackdropColor1", "BackdropColor2", "BackdropMotion", "HomeVisual", "PlayingMark", "ThemeId",
+    val TAKEN = listOf("Look", "PlayLook", "PhoneButtons", "LookColorMode", "LookColor", "LightMode", "Language", "BackdropTint", "BackdropBrightness", "BackdropMode", "BackdropColor1", "BackdropColor2", "BackdropMotion", "HomeVisual", "PlayingMark", "ThemeId",
         "AudioQuality", "SameLoudness", "LoudnessLevel", "PauseOnUnplug", "Lossless", "Speed", "Semitones", "PitchFollows", "Reverb", "Room", "Orbit", "OrbitSeconds", "EqEnabled", "EqGains",
         "CinemaLyrics", "TranslateLyrics", "TranslateTo", "LyricsFirst", "CinemaBarHides", "PhoneBarSeconds", "PhoneCover", "LibraryList", "PhoneLibraryOrder", "LibrarySections", "LibrarySectionOrder", "Taste", "HotList",
         "MixDots", "MixDynamic", "MixNames", "ListDots", "ListDynamic", "ListNames", "GenreDots", "GenreIcons", "GenreNames", "GenreDynamic", "ServiceCorner", "DoubleClick", "DownloadLyrics", "ImportCheck", "NewMusic", "NewMusicFrom", "ShowStats")

@@ -31,12 +31,12 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
 import com.yesd3v.yieldmusic.look.mix
 import com.yesd3v.yieldmusic.play.Heard
-import com.yesd3v.yieldmusic.play.Play
 import com.yesd3v.yieldmusic.play.Spectrum
 import kotlin.math.PI
 import kotlin.math.exp
@@ -88,8 +88,10 @@ object Pulse {
     private fun step(now: Long): Boolean {
         val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0.001f, 0.1f)
         last = now
-        val live = Play.playing && Heard.read(samples)
-        val raw = if (live) spectrum.of(samples, Heard.sampleRate.toDouble()) else null
+        // (What another device plays isn't heard here. It moves gently, so it's seen that something's on.)
+        val far = Stage.far && Stage.playing
+        val live = far || Stage.playing && Heard.read(samples)
+        val raw = if (far) FloatArray(32) { b -> (0.5f * exp(-b / 14f) + 0.12f) * (1 + 0.5f * kotlin.math.sin((now / 1e9 % 1000).toFloat() * (1.9f + 0.23f * b) + b * 1.7f)) } else if (live) spectrum.of(samples, Heard.sampleRate.toDouble()) else null
         var bass = 0f
         for (b in 0 until 32) {
             val r = raw?.get(b) ?: 0f
@@ -120,7 +122,7 @@ object Pulse {
     /** Runs while somebody watches and something moves. */
     @Composable
     fun Watch() {
-        val on = Play.playing || Play.busy
+        val on = Stage.playing || Stage.busy
         LaunchedEffect(on) {
             watchers++
             try {

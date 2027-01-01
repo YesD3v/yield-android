@@ -1769,5 +1769,8 @@
   "Devices": "Geräte",
   "Nothing is playing there": "Dort läuft nichts",
   "Added to the queue on {0}": "Zur Warteschlange auf {0} hinzugefügt",
-  "No device is connected. Sync one in Settings, Device Sync": "Kein Gerät ist verbunden. Synchronisiere eins in Einstellungen, Geräte-Sync"
+  "No device is connected. Sync one in Settings, Device Sync": "Kein Gerät ist verbunden. Synchronisiere eins in Einstellungen, Geräte-Sync",
+  "You're controlling {0}": "Du steuerst jetzt {0}",
+  "Not in this network right now": "Gerade nicht in diesem Netzwerk",
+  "Keep your devices alike, and control one from the other.": "Halte deine Geräte gleich und steuere eins vom anderen aus."
 }

@@ -95,8 +95,12 @@ object Sync {
     /** Somebody removed very much at once: that's asked about first. (By whom, and what.) */
     var held by mutableStateOf<Pair<String, List<Change>>?>(null)
         private set
-    /** The device whose player is open. */
-    var open by mutableStateOf<String?>(null)
+    /** The device that's controlled from here: the whole app shows what's on there, and what's tapped happens there ([Stage]). */
+    var driving by mutableStateOf<String?>(null)
+        private set
+    /** Goes up whenever that one is somewhere else in its song. */
+    var jumps by mutableStateOf(0)
+        private set
 
     private class Up { var greeted = false; val sent = longArrayOf(0, 0); var new = false; val theirs = HashSet<Pair<String, Long>>(); var said = 0; var at: Triple<Double, Long, Boolean>? = null }
     private val ups = HashMap<String, Up>()
@@ -113,10 +117,44 @@ object Sync {
     /** The ones that can be controlled, and are there. */
     val players get() = devices.filter { it.remote.on && it.called in up }
 
+    // ---------------------------------------------------------------- the whole app as a remote
+
+    val driven get() = devices.firstOrNull { it.called == driving }
+    /** Whether what's tapped gets there right now. */
+    val reaches get() = driving?.let { it in up } ?: false
+
+    /** From now on that device is controlled, or this phone plays for itself again. */
+    fun drive(d: String?) {
+        if (d == driving) return
+        if (d != null) Play.pause()
+        driving = d
+        driven?.let { Yield.done(tf("You're controlling {0}", it.name)) } ?: Yield.tell(t("Back on this phone"))
+        Stage.turned()
+    }
+    /** It may only be gone for a moment: until then the app stays with it. */
+    private fun waitFor(name: String) { Yield.later(8000) {
+        if (driving != name || name in up || behind) return@later
+        val n = driven?.name ?: ""
+        stopDriving(name)
+        Yield.tell(tf("{0} can't be reached", n))
+    } }
+    /** Nobody may control it any more, or it isn't attached. */
+    private fun stopDriving(name: String) { there = there - name; if (driving == name) { driving = null; Stage.turned() } }
+    private var behind = false
+
+    /** A song the way another device can use it: without the file that's only here, and with its cover. */
+    fun taken(s: Track) = s.copy(image = Links.cover(s)?.takeIf { it.startsWith("http") }, localPath = null).json()
+    fun add(songs: List<Track>, to: String, next: Boolean) {
+        if (songs.isEmpty()) return
+        guess(to) { n -> val new = songs.take(60).mapIndexed { i, s -> Next(s, true, i) }; n.copy(queue = (if (next) new + n.queue else n.queue.filter { it.queued } + new + n.queue.filterNot { it.queued }).take(60)) }
+        order(to, "add", "songs" to songs.take(3000).map(::taken), "next" to next)
+        Yield.done(tf("Added to the queue on {0}", devices.firstOrNull { it.called == to }?.name ?: ""))
+    }
+
     // ---------------------------------------------------------------- everything by its name
 
     private val VISUAL = setOf("Look", "LookColorMode", "LookColor", "LightMode", "BackdropTint", "BackdropBrightness", "BackdropMode", "BackdropColor1", "BackdropColor2", "BackdropMotion", "HomeVisual", "PlayingMark", "ThemeId", "OwnThemes", "PhoneCover", "PlayLook",
-        "MixDots", "MixDynamic", "MixNames", "ListDots", "ListDynamic", "ListNames", "GenreDots", "GenreIcons", "GenreNames", "GenreDynamic", "ServiceCorner")
+        "MixDots", "MixDynamic", "MixNames", "ListDots", "ListDynamic", "ListNames", "GenreDots", "GenreIcons", "GenreNames", "GenreDynamic", "ServiceCorner", "PhoneButtons")
     private fun mark(v: Any?) = (if (v is String) v else Json.write(v)).fold(7L) { h, c -> h * 31 + c.code } or 1
     private fun look(s: Settings): Map<String, Any> {
         val all = s.json()
@@ -346,7 +384,7 @@ object Sync {
     private fun listen() { if (lock == null) lock = runCatching { Yield.context.getSystemService(android.net.wifi.WifiManager::class.java)?.createMulticastLock("yield sync")?.apply { setReferenceCounted(false); acquire() } }.getOrNull() }
     /** The app is in front, or the network is another one. */
     fun lookAgain() { link?.nudge() }
-    fun front(now: Boolean) { if (link == null) return; if (now) { listen(); lookAgain() } else if (!Play.playing) { runCatching { lock?.release() }; lock = null } }
+    fun front(now: Boolean) { behind = !now; if (now) driving?.takeIf { it !in up }?.let(::waitFor); if (link == null) return; if (now) { listen(); lookAgain() } else if (!Play.playing) { runCatching { lock?.release() }; lock = null } }
 
     /** The page is closed: nobody is looked for any more. */
     fun rest() { talks.forEach { it.stop() }; talks = emptyList(); number++; near = emptyList(); step = Step.Rest }
@@ -396,7 +434,7 @@ object Sync {
     fun letGo(called: String, tell: Boolean = true) {
         val d = devices.firstOrNull { it.called == called } ?: return
         devices = devices - d
-        there = there - called
+        stopDriving(called)
         val told = tell && say(called, "bye" to true)
         if (tell && !told) left = (left + d).takeLast(8)
         if (!tell) Yield.tell(tf("{0} doesn't sync any more", d.name))
@@ -408,6 +446,7 @@ object Sync {
     fun switch(called: String, what: String, on: Boolean) {
         val s = Switch(on, System.currentTimeMillis())
         devices = devices.map { if (it.called != called) it else when (what) { "library" -> it.copy(library = s); "remote" -> it.copy(remote = s); else -> it.copy(look = s) } }
+        if (what == "remote" && !on) stopDriving(called)
         // (Whoever turns it on shows the others how it's done, as long as nothing was changed since they know each other.)
         if (what == "look" && on) ledger.weigh(3) { it.startsWith("look/") }
         save()
@@ -430,7 +469,7 @@ object Sync {
                 ups[e.pair] = Up()
                 notice(); hello(e.pair)
             }
-            is Wire.Event.Down -> { ups -= e.pair; up = up - e.pair; there = there - e.pair; save() }
+            is Wire.Event.Down -> { ups -= e.pair; up = up - e.pair; if (e.pair == driving) waitFor(e.pair) else there = there - e.pair; save() }
             is Wire.Event.Said -> heard(e.pair, e.j)
         }
     }
@@ -459,7 +498,7 @@ object Sync {
                 if (n.library.on && !h["heard"].isNull) { val have = h["heard"].list.mapNotNullTo(HashSet()) { it.long }; for (part in Yield.heard.filter { print(it) !in have }.chunked(200)) say(name, "plays" to part.map { it.json() }) }
                 tellNow(true)
             }
-            !j["switch"].isNull -> { val n = d.switched(j["switch"]); if (n.library.on != d.library.on || n.remote.on != d.remote.on || n.look.on != d.look.on) { put(n); save(); if (!n.remote.on) there = there - name; hello(name) } }
+            !j["switch"].isNull -> { val n = d.switched(j["switch"]); if (n.library.on != d.library.on || n.remote.on != d.remote.on || n.look.on != d.look.on) { put(n); save(); if (!n.remote.on) stopDriving(name); hello(name) } }
             !j["changes"].isNull -> {
                 val c = j["changes"]
                 val g = if (c["group"].str == "look") 1 else 0
@@ -471,8 +510,8 @@ object Sync {
                 save(); push()
             }
             !j["plays"].isNull -> if (d.library.on) plays(j["plays"], name)
-            !j["now"].isNull -> if (d.remote.on) there = there + (name to read(j["now"]))
-            !j["at"].isNull -> there[name]?.let { there = there + (name to it.copy(at = j["at"].num ?: 0.0, playing = j["playing"].bool ?: it.playing, since = SystemClock.elapsedRealtime())) }
+            !j["now"].isNull -> if (d.remote.on) { there = there + (name to read(j["now"])); if (name == driving) { jumps++; Stage.turned() } }
+            !j["at"].isNull -> there[name]?.let { there = there + (name to it.copy(at = j["at"].num ?: 0.0, playing = j["playing"].bool ?: it.playing, since = SystemClock.elapsedRealtime())); if (name == driving) jumps++ }
             !j["do"].isNull -> if (d.remote.on) { obey(j); tellNow(false) }
         }
     }
@@ -488,26 +527,21 @@ object Sync {
     /** Shows at once what was just asked for, until the other one says how it is. */
     fun guess(of: String, f: (Now) -> Now) { there[of]?.let { there = there + (of to f(it.copy(at = it.position, since = SystemClock.elapsedRealtime()))) } }
 
-    /** "Add to queue" for these songs: here, or on a device that's there. */
+    private fun iconOf(d: Device) = if (d.system == "android" || d.system == "ios") com.yesd3v.yieldmusic.look.Icons.PHONE else com.yesd3v.yieldmusic.look.Icons.COMPUTER
+    /** "Add to queue" for these songs: where the app is, or on a device that's there. */
     fun queueItems(songs: List<Track>): Item {
         val all = players
-        if (all.isEmpty()) return Item.Do(com.yesd3v.yieldmusic.look.Icons.PLAY_LAST, t("Add to queue")) { Play.queue(songs, false) }
+        if (all.isEmpty() || driving != null) return Item.Do(com.yesd3v.yieldmusic.look.Icons.PLAY_LAST, t("Add to queue")) { Stage.queue(songs, false) }
         return Item.More(com.yesd3v.yieldmusic.look.Icons.PLAY_LAST, t("Add to queue")) {
-            listOf(Item.Do(com.yesd3v.yieldmusic.look.Icons.PHONE, t("This phone")) { Play.queue(songs, false) }) + all.map { d ->
-                Item.Do(if (d.system == "android" || d.system == "ios") com.yesd3v.yieldmusic.look.Icons.PHONE else com.yesd3v.yieldmusic.look.Icons.COMPUTER, d.name, there[d.called]?.song?.title ?: "") {
-                    order(d.called, "add", "songs" to shared(songs).map { it.copy(image = it.image ?: Links.cover(it)).json() }, "next" to false)
-                    Yield.done(tf("Added to the queue on {0}", d.name))
-                }
-            }
+            listOf(Item.Do(com.yesd3v.yieldmusic.look.Icons.PHONE, t("This phone")) { Play.queue(songs, false) }) + all.map { d -> Item.Do(iconOf(d), d.name, there[d.called]?.song?.title ?: "") { add(songs, d.called, false) } }
         }
     }
 
     // ---------------------------------------------------------------- being controlled
 
     private fun now(): Map<String, Any?> {
-        fun with(s: Track) = s.copy(image = Links.cover(s)?.takeIf { it.startsWith("http") }, localPath = null).json()
-        return obj("song" to Play.current?.let(::with), "liked" to (Play.current?.let(Yield::isLiked) ?: false), "playing" to (Play.playing || Play.busy), "length" to Play.length, "volume" to Loud.level.toDouble(), "shuffle" to if (!Play.shuffle) 0 else if (Play.smart) 2 else 1,
-            "repeat" to Play.repeat.ordinal, "queue" to Play.coming(60).map { obj("song" to with(it.song), "queued" to it.queued, "at" to it.at) }, "lists" to Yield.playlists.map { obj("id" to it.id, "name" to it.name) })
+        return obj("song" to Play.current?.let(::taken), "liked" to (Play.current?.let(Yield::isLiked) ?: false), "playing" to (Play.playing || Play.busy), "length" to Play.length, "volume" to Loud.level.toDouble(), "shuffle" to if (!Play.shuffle) 0 else if (Play.smart) 2 else 1,
+            "repeat" to Play.repeat.ordinal, "queue" to Play.coming(60).map { obj("song" to taken(it.song), "queued" to it.queued, "at" to it.at) }, "lists" to Yield.playlists.map { obj("id" to it.id, "name" to it.name) })
     }
     private var telling: Job? = null
     /** Something about what's on here is different. */
@@ -532,11 +566,12 @@ object Sync {
             "next" -> Play.skip(true); "previous" -> Play.previous(); "seek" -> Play.seek(j["at"].num ?: 0.0)
             "volume" -> Loud.set((j["to"].num ?: 0.5).toFloat().coerceIn(0f, 1f), true)
             "shuffle" -> Play.toggleShuffle(); "repeat" -> Play.cycleRepeat()
-            "like" -> Play.current?.takeIf { s -> j["key"].str?.let { it == s.key } ?: true }?.let(Yield::toggleLike)
+            "like" -> Play.current?.takeIf { s -> j["key"].str?.let { it == s.key || it == s.copy(localPath = null).key } ?: true }?.let(Yield::toggleLike)
             "keep" -> Play.current?.let { s -> j["list"].str?.let { Yield.addTo(it, listOf(s)) } }
             "go" -> coming()?.let(Play::play); "take" -> coming()?.let(Play::takeOut); "move" -> Play.move(n("from"), n("to"))
             "add" -> Play.queue(Carry.songs(j["songs"]), j["next"].bool ?: false)
-            "start" -> Carry.songs(j["songs"]).takeIf { it.isNotEmpty() }?.let { Play.list(it, n("at").coerceIn(it.indices), false) }
+            "clear" -> Play.clear()
+            "start" -> Carry.songs(j["songs"]).takeIf { it.isNotEmpty() }?.let { all -> j["shuffled"].bool?.let { Play.all(all, it) } ?: Play.list(all, j["at"].int?.coerceIn(all.indices), j["picked"].bool ?: false) }
         }
     }
 
@@ -549,7 +584,8 @@ object Sync {
         near = listOf(Nearby.Device(Nearby.Who("Living room PC", "linux"), "x", InetSocketAddress("127.0.0.1", 9)))
         val l = Yield.liked
         there = mapOf(pc to Now(l.getOrNull(2), l.getOrNull(2)?.image, true, true, 200.0, 0.6f, 1, 0, l.drop(3).take(12).mapIndexed { n, s -> Next(s, n < 2, n) }, emptyList(), 84.0, 1.0, SystemClock.elapsedRealtime()))
-        if (what == "open") open = pc
+        driving = if (what == "drive") pc else null
+        Stage.turned()
         if (what == "asked") { devices = emptyList(); step = Step.Asked(Nearby.Who("Gaming PC", "windows"), "482 913") }
     }
 }

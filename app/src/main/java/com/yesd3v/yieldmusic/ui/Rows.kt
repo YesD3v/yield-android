@@ -52,6 +52,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Downloads
 import com.yesd3v.yieldmusic.LibItem
 import com.yesd3v.yieldmusic.View
@@ -65,7 +66,6 @@ import com.yesd3v.yieldmusic.data.Yt
 import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
-import com.yesd3v.yieldmusic.play.Play
 
 /** How far words stay from the screen's sides. */
 val Side = 20.dp
@@ -104,7 +104,7 @@ fun TileView(tile: Tile, key: String, modifier: Modifier = Modifier, w: Dp? = 15
         horizontalAlignment = if (tile.round) Alignment.CenterHorizontally else Alignment.Start) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (card) 1.6f else 1f).onPlaced { at = it }.spot(key, radius)) {
             TileCover(tile, shape, Modifier.fillMaxSize().gray(gray))
-            if (tile.kind == TileKind.Track && tile.song?.key == Play.current?.key) Playing(shape)
+            if (tile.kind == TileKind.Track && tile.song?.key == Stage.current?.key) Playing(shape)
             if (ai != null) AiChip(ai, Modifier.align(if (tile.round) Alignment.TopCenter else Alignment.TopStart))
         }
         if (!card) {
@@ -184,17 +184,17 @@ fun GotMark(s: Track, size: Dp = 18.dp) {
 /** A song in a list: a tap plays it, held it shows its menu, and so do the three dots. */
 @Composable
 fun SongRow(s: Track, number: Int?, playlist: String? = null, modifier: Modifier = Modifier, note: String? = null, side: Dp = Side, tail: (@Composable () -> Unit)? = null, tap: () -> Unit) {
-    val now = Play.current?.key == s.key
+    val now = Stage.current?.key == s.key
     val away = Yield.isAway(s)
     val gray = !away && Yield.silent(s)
-    Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, "${s.title}, ${s.artist}", held = { Yield.menu(s, playlist, it) }, down = { Yt.warm(s, true) }, act = { if (!Play.staysSilent(s)) tap() }).graphicsLayer { alpha = if (away) 0.4f else 1f }, verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, "${s.title}, ${s.artist}", held = { Yield.menu(s, playlist, it) }, down = { Yt.warm(s, true) }, act = { if (!Stage.staysSilent(s)) tap() }).graphicsLayer { alpha = if (away) 0.4f else 1f }, verticalAlignment = Alignment.CenterVertically) {
         // Liked songs have a small heart at the very side.
         Box(Modifier.width(side), Alignment.Center) { if (Yield.isLiked(s)) Ico(Icons.HEART_FULL, 10.dp) { it.accent.fade(0.85f) } }
         if (number != null) Box(Modifier.width(30.dp).gray(gray), Alignment.CenterStart) { if (now) PlayingMark(18.dp) else Txt("$number", type(15f, 500)) { it.subtle } }
         else Box(Modifier.size(48.dp).gray(gray)) { SongCover(s, SmallShape, Modifier.fillMaxSize()); if (now) Playing(SmallShape, 20.dp) }
         Column(Modifier.weight(1f).padding(start = if (number != null) 4.dp else 13.dp, top = 9.dp, bottom = 9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (now) Moving(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray), Play.playing) { it.accent } else Txt(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray))
+                if (now) Moving(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray), Stage.playing) { it.accent } else Txt(s.title, type(15.5f, 600), Modifier.weight(1f, false).gray(gray))
                 Marks(s, gray = gray)
             }
             Txt(note ?: s.artist, type(13f, 500), Modifier.padding(top = 1.dp).gray(gray)) { it.subtle }
@@ -223,7 +223,7 @@ fun SongShelf(songs: List<Track>, own: String? = null, w: Dp) {
                         val others = s.artist.split(',', '&').map { it.trim() }.filter { it.isNotEmpty() && !it.equals(own, true) }.take(3)
                         listOf(if (others.isEmpty()) s.album else com.yesd3v.yieldmusic.data.tf("With {0}", others.joinToString(", ")), s.plays).filter { it.isNotEmpty() }.joinToString(" · ")
                     }
-                    ShelfRow(s, n + 1, note) { Play.list(songs, n, true) }
+                    ShelfRow(s, n + 1, note) { Stage.list(songs, n, true) }
                 }
             }
         }
@@ -232,13 +232,13 @@ fun SongShelf(songs: List<Track>, own: String? = null, w: Dp) {
 
 @Composable
 private fun ShelfRow(s: Track, n: Int, note: String, tap: () -> Unit) {
-    val now = Play.current?.key == s.key
+    val now = Stage.current?.key == s.key
     val gray = Yield.silent(s)
-    Row(Modifier.fillMaxWidth().height(60.dp).tap(0.98f, "${s.title}, ${s.artist}", held = { Yield.menu(s, at = it) }, down = { Yt.warm(s, true) }, act = { if (!Play.staysSilent(s)) tap() }).padding(start = Side), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(60.dp).tap(0.98f, "${s.title}, ${s.artist}", held = { Yield.menu(s, at = it) }, down = { Yt.warm(s, true) }, act = { if (!Stage.staysSilent(s)) tap() }).padding(start = Side), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(26.dp).gray(gray), Alignment.CenterStart) { if (now) PlayingMark(18.dp) else Txt("$n", type(14f, 500)) { it.subtle } }
         SongCover(s, SmallShape, Modifier.size(48.dp).gray(gray))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) { if (now) Moving(s.title, type(15f, 700), Modifier.weight(1f, false).gray(gray), Play.playing) { it.accent } else Txt(s.title, type(15f, 700), Modifier.weight(1f, false).gray(gray)); Marks(s, gray = gray) }
+            Row(verticalAlignment = Alignment.CenterVertically) { if (now) Moving(s.title, type(15f, 700), Modifier.weight(1f, false).gray(gray), Stage.playing) { it.accent } else Txt(s.title, type(15f, 700), Modifier.weight(1f, false).gray(gray)); Marks(s, gray = gray) }
             Txt(note, type(12.5f, 500), Modifier.padding(top = 1.dp).gray(gray)) { it.subtle }
         }
         if (Yield.isLiked(s)) Ico(Icons.HEART_FULL, 13.dp, Modifier.padding(start = 6.dp)) { it.accent }

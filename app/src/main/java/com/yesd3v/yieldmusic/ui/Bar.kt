@@ -48,6 +48,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
+import com.yesd3v.yieldmusic.Sync
 import com.yesd3v.yieldmusic.Tab
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.t
@@ -55,7 +57,6 @@ import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
 import com.yesd3v.yieldmusic.look.lerp
 import com.yesd3v.yieldmusic.look.mix
-import com.yesd3v.yieldmusic.play.Play
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -89,9 +90,9 @@ object Fold : NestedScrollConnection {
 /** Where the song is, looked at a few times a second while it plays. */
 @Composable
 fun position(often: Long = 200): State<Double> {
-    val at = remember { mutableDoubleStateOf(Play.position) }
-    val v = Play.version
-    LaunchedEffect(Play.playing, Play.current?.key, v, Play.jumps, often) { at.doubleValue = Play.position; while (Play.playing) { delay(often); at.doubleValue = Play.position }; delay(120); at.doubleValue = Play.position }
+    val at = remember { mutableDoubleStateOf(Stage.position) }
+    val v = Stage.version
+    LaunchedEffect(Stage.playing, Stage.current?.key, v, Stage.jumps, often) { at.doubleValue = Stage.position; while (Stage.playing) { delay(often); at.doubleValue = Stage.position }; delay(120); at.doubleValue = Stage.position }
     return at
 }
 
@@ -100,7 +101,7 @@ private val ICONS = mapOf(Tab.Home to Icons.HOME, Tab.Explore to Icons.GLOBE, Ta
 /** The bar at the bottom, cut out of the screen's edge: what plays, and the four places. */
 @Composable
 fun BoxScope.BottomBar() {
-    val some = Play.current != null
+    val some = Stage.current != null || Stage.far
     val typing = Yield.searching && Yield.tab == Tab.Search && imeUp()
     val fold by animateFloatAsState(if (Fold.small && some) 1f else 0f, springy(420f, 0.86f), label = "fold")
     val there by animateFloatAsState(if (some) 1f else 0f, springy(320f, 0.84f), label = "mini")
@@ -156,7 +157,7 @@ private fun BoxScope.Place(t: Tab, at: Tab, fold: () -> Float, there: () -> Floa
         }
     }) {
         // (Folded, the one at the left unfolds the bar again.)
-        val folded = Fold.small && Play.current != null
+        val folded = Fold.small && (Stage.current != null || Stage.far)
         if (stays || !folded) Column(Modifier.fillMaxSize().then(if (folded) Modifier.padding(horizontal = 14.dp) else Modifier).tap(0.9f, t(t.name)) { if (Fold.small && t != Tab.Search) Fold.small = false else { if (t == Tab.Search && t == at && Yield.top == null) Yield.searching = true; Yield.pick(t) } }, horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(9.dp))
             Ico(ICONS[t]!!, 23.dp) { it.subtle.mix(it.accent, on) }
@@ -168,8 +169,16 @@ private fun BoxScope.Place(t: Tab, at: Tab, fold: () -> Float, there: () -> Floa
 /** What plays, small: a tap or a pull upwards opens the player, a wipe goes to the next song or back. */
 @Composable
 private fun Mini(modifier: Modifier, fold: () -> Float) {
-    val s = Play.current ?: return
     val colors = LocalColors.current
+    val s = Stage.current ?: run {
+        // Controlled, and quiet: a tap leads back to the list of devices.
+        val d = Sync.driven ?: return
+        Row(modifier.fillMaxWidth().height(MINI).tap(0.985f, t("Devices")) { openDevices() }.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Ico(iconOfDevice(d), 21.dp) { it.accent }
+            Txt("${d.name} · ${t("Nothing is playing there")}", type(14f, 600), Modifier.weight(1f).padding(start = 12.dp))
+        }
+        return
+    }
     val scope = rememberCoroutineScope()
     val aside = remember { Animatable(0f) }
     val at = position(500)
@@ -195,7 +204,7 @@ private fun Mini(modifier: Modifier, fold: () -> Float) {
                         c.consume()
                         val x = aside.value
                         val far = 64.dp.toPx()
-                        if (x < -far) Play.skip(true) else if (x > far) Play.previous() else scope.launch { aside.animateTo(0f, springy()) }
+                        if (x < -far) Stage.skip() else if (x > far) Stage.previous() else scope.launch { aside.animateTo(0f, springy()) }
                         if (abs(x) > far) scope.launch { aside.animateTo(sign(x) * size.width * 0.5f, glide(110)); aside.snapTo(-sign(x) * 60.dp.toPx()); aside.animateTo(0f, springy(300f, 0.85f)) }
                     }
                     break
@@ -211,7 +220,7 @@ private fun Mini(modifier: Modifier, fold: () -> Float) {
     }.tap(0.985f, "${s.title}, ${s.artist}", held = { Yield.menu(s, at = it) }) { Yield.player = true }
         .drawBehind {
             // How far along it is: a fine line, right under it.
-            val part = if (Play.length > 0) (at.value / Play.length).toFloat().coerceIn(0f, 1f) else 0f
+            val part = if (Stage.length > 0) (at.value / Stage.length).toFloat().coerceIn(0f, 1f) else 0f
             val (x, w) = 12.dp.toPx() to size.width - 24.dp.toPx()
             val y = size.height - 2.dp.toPx()
             val v = 1 - 0.4f * fold()
@@ -220,12 +229,13 @@ private fun Mini(modifier: Modifier, fold: () -> Float) {
         }.padding(start = 9.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(44.dp).onPlaced { Sheet.mini = Rect(it.boundsInRoot().topLeft, Size(it.size.width.toFloat(), it.size.height.toFloat())) }.graphicsLayer { alpha = if (Sheet.v.value > 0.001f) 0f else 1f }) { SongCover(s, SmallShape, Modifier.fillMaxSize(), 160) }
         Column(Modifier.weight(1f).padding(start = 11.dp).graphicsLayer { translationX = aside.value; alpha = (1 - abs(aside.value) / (130.dp.toPx())).coerceIn(0f, 1f) }) {
-            Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(14.5f, 700), Modifier.weight(1f, false), Play.playing && !Yield.player); Marks(s, 5.dp) }
-            Moving(s.artist, type(12.5f, 500), Modifier.padding(top = 1.dp), Play.playing && !Yield.player) { it.subtle }
+            Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(14.5f, 700), Modifier.weight(1f, false), Stage.playing && !Yield.player); Marks(s, 5.dp) }
+            Sync.driven?.let { d -> Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) { Ico(iconOfDevice(d), 13.dp) { it.accent }; Moving("${d.name} · ${s.artist}", type(12.5f, 600), Modifier.padding(start = 4.dp), Stage.playing && !Yield.player) { it.accent } } }
+                ?: Moving(s.artist, type(12.5f, 500), Modifier.padding(top = 1.dp), Stage.playing && !Yield.player) { it.subtle }
         }
-        Box(Modifier.size(46.dp).tap(0.82f, t(if (Play.playing) "Pause" else "Play")) { Play.toggle() }, Alignment.Center) { if (Play.busy) Spinner(21.dp) { it.text } else PlayPause(Play.playing, 25.dp) }
+        Box(Modifier.size(46.dp).tap(0.82f, t(if (Stage.playing) "Pause" else "Play")) { Stage.toggle() }, Alignment.Center) { if (Stage.busy) Spinner(21.dp) { it.text } else PlayPause(Stage.playing, 25.dp) }
         // Folded there's less room: only Play is left.
-        Box(Modifier.layout { m, c -> val w = lerp(42.dp.toPx(), 0f, fold()).toInt().coerceAtLeast(0); val p = m.measure(c.copy(minWidth = 0, maxWidth = 42.dp.roundToPx())); layout(w, p.height) { p.placeWithLayer(0, 0) { alpha = (1 - fold() * 1.6f).coerceIn(0f, 1f) } } }) { IconButton(Icons.NEXT, t("Next"), box = 42.dp, icon = 23.dp, ink = { it.text }) { Play.skip(true) } }
+        Box(Modifier.layout { m, c -> val w = lerp(42.dp.toPx(), 0f, fold()).toInt().coerceAtLeast(0); val p = m.measure(c.copy(minWidth = 0, maxWidth = 42.dp.roundToPx())); layout(w, p.height) { p.placeWithLayer(0, 0) { alpha = (1 - fold() * 1.6f).coerceIn(0f, 1f) } } }) { IconButton(Icons.NEXT, t("Next"), box = 42.dp, icon = 23.dp, ink = { it.text }) { Stage.skip() } }
     }
 }
 

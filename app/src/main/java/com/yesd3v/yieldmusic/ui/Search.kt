@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.LibItem
 import com.yesd3v.yieldmusic.Tab
 import com.yesd3v.yieldmusic.Yield
@@ -68,7 +69,6 @@ import com.yesd3v.yieldmusic.look.Icon
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
 import com.yesd3v.yieldmusic.look.mix
-import com.yesd3v.yieldmusic.play.Play
 
 /** A field to type in, on a quiet plate. */
 @Composable
@@ -207,19 +207,19 @@ private fun Results(state: androidx.compose.foundation.lazy.LazyListState, top: 
             }
             Yield.searchMine -> {
                 itemsIndexed(shelves, key = { _, i -> i.key }) { n, i -> Shelfed(i, "mine/$n") }
-                itemsIndexed(mine, key = { _, s -> "mine ${s.key}" }) { i, s -> Column { SongRow(s, null) { picked(s); Play.list(mine, i, false) }; RowLine(false) } }
+                itemsIndexed(mine, key = { _, s -> "mine ${s.key}" }) { i, s -> Column { SongRow(s, null) { picked(s); Stage.list(mine, i, false) }; RowLine(false) } }
                 if (mine.isEmpty() && shelves.isEmpty()) item { Nothing(Icons.LIBRARY, t("Nothing in your Library"), "") }
             }
             else -> {
                 standIn(a) { GhostRows(8) }
-                if (kind == 0) itemsIndexed(mine.take(3), key = { _, s -> "mine ${s.key}" }) { i, s -> Box(moves()) { SongRow(s, null, note = "${t("From your library")} · ${s.artist}") { picked(s); Play.list(mine, i, false) } } }
+                if (kind == 0) itemsIndexed(mine.take(3), key = { _, s -> "mine ${s.key}" }) { i, s -> Box(moves()) { SongRow(s, null, note = "${t("From your library")} · ${s.artist}") { picked(s); Stage.list(mine, i, false) } } }
                 val own = mine.take(3).mapTo(HashSet()) { com.yesd3v.yieldmusic.data.squash(it.title + it.primaryArtist) }
                 val artists = tiles.map { it.value }.filter { it.round }
                 // The artist first, when that's plainly who is meant.
                 val sure = artists.firstOrNull { com.yesd3v.yieldmusic.data.squash(it.title) == com.yesd3v.yieldmusic.data.squash(q) }
                 if (kind == 0 && sure != null) item(key = "sure") { Found(sure, "found/sure", moves()) }
                 if (kind <= 1) items(songs.filter { (_, s) -> kind == 1 || com.yesd3v.yieldmusic.data.squash(s.title + s.primaryArtist) !in own }.take(if (kind == 0) 12 else 40), key = { "song ${it.index} ${it.value.youtubeId}" }) { (_, s) ->
-                    Box(moves()) { SongRow(s, null, note = if (kind == 0) "${t("Song")} · ${s.artist}" else null) { picked(s); Play.list(listOf(s), 0, true) } }
+                    Box(moves()) { SongRow(s, null, note = if (kind == 0) "${t("Song")} · ${s.artist}" else null) { picked(s); Stage.list(listOf(s), 0, true) } }
                 }
                 if (kind != 1) items(tiles.filter { it.value !== sure && of(it.value, kind) }, key = { "${it.index} ${it.value.key}" }) { (i, x) -> Found(x, "found/$i", moves()) }
                 // What's made with AI isn't shown, but it's said that it's there.
@@ -268,7 +268,7 @@ private fun Found(x: Tile, key: String, modifier: Modifier = Modifier) {
     val kind = t(when (x.kind) { TileKind.Track -> "Song"; TileKind.Album, TileKind.SpotAlbum, TileKind.Named -> "Album"; TileKind.Artist, TileKind.SpotArtist -> "Artist"; else -> "Playlist" })
     val said = if (x.subtitle.startsWith(kind) || x.subtitle.startsWith("Album") || x.subtitle.startsWith("Single") || x.subtitle.startsWith("EP") || x.subtitle.isEmpty()) x.subtitle.ifEmpty { kind } else "$kind · ${said(x.subtitle)}"
     val s = x.song?.takeIf { x.kind == TileKind.Track }
-    if (s != null) return SongRow(s, null, note = "$kind · ${s.artist}", modifier = modifier) { Yield.remember(x); Play.list(listOf(s), 0, true) }
+    if (s != null) return SongRow(s, null, note = "$kind · ${s.artist}", modifier = modifier) { Yield.remember(x); Stage.list(listOf(s), 0, true) }
     val r = with(LocalDensity.current) { if (x.round) 24.dp.toPx() else 9.dp.toPx() }
     val (ai, gray) = Yield.ai(x) to Yield.silent(x)
     Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, x.title, held = { Yield.menu(x, it) }) { Yield.remember(x); openTile(x, key, 160) }.padding(start = Side, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {

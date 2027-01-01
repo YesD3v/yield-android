@@ -614,6 +614,10 @@ object Yield {
     val top get() = stacks[tab]!!.lastOrNull()
     /** The player is up, over everything. */
     var player by mutableStateOf(false)
+    /** The player has the whole screen for itself. */
+    var full by mutableStateOf(false)
+    /** The player's buttons are being chosen. */
+    var choosing by mutableStateOf(false)
     /** Tapped again, a tab goes back to its start, and then to the top. */
     var upAgain by mutableIntStateOf(0)
 
@@ -734,7 +738,7 @@ object Yield {
     fun open(tile: Tile, from: String? = null) {
         fun at(v: View) = go(v, tile.image, tile.title, from)
         when (tile.kind) {
-            TileKind.Track -> if (tile.song?.let(Play::staysSilent) != true) Play.list(tile.tracks, tile.index, true)
+            TileKind.Track -> if (tile.song?.let(Stage::staysSilent) != true) Stage.list(tile.tracks, tile.index, true)
             TileKind.Mix -> at(View.Mix(tile.title))
             TileKind.Album -> tile.id?.let { at(View.Album(it)) }
             TileKind.Artist -> tile.id?.let { at(View.Artist(it)) }
@@ -1024,7 +1028,7 @@ object Yield {
                     saveImported()
                     done(tf("Added “{0}” to your library", c.name))
                     if (set.importCheck) check(c.name, p.songs, true)
-                } else if (p.songs.size == 1 && c == null) Play.list(p.songs, 0, false)
+                } else if (p.songs.size == 1 && c == null) Stage.list(p.songs, 0, false)
             }.onFailure { o.error = it.message; fail(t("Couldn't open that link"), it) }
         }
     }
@@ -1091,7 +1095,7 @@ object Yield {
 
     /** The picture the background takes its colors from: the page's, else the playing song's. */
     fun backdrop(url: String?) {
-        val u = url?.let { if (it.startsWith("dots:")) it.substringAfter('|') else it }?.takeIf { it.isNotEmpty() && !Covers.isDrawn(it) } ?: Play.current?.let(::coverOf) ?: ""
+        val u = url?.let { if (it.startsWith("dots:")) it.substringAfter('|') else it }?.takeIf { it.isNotEmpty() && !Covers.isDrawn(it) } ?: Stage.current?.let(::coverOf) ?: ""
         if (u == moodAsked) return
         moodAsked = u
         if (u.isEmpty()) { mood = null; moodOf = ""; return }
@@ -1137,9 +1141,9 @@ object Yield {
         add(Item.Do(Icons.PIN, t(if (isPinned(pin)) "Unpin" else "Pin")) { togglePin(pin, s) })
         add(Item.More(Icons.ADD, t("Add to playlist")) { playlistChoices(listOf(s)) })
         add(Item.Line)
-        add(Item.Do(Icons.PLAY_NEXT, t("Play next")) { Play.queue(listOf(s), true) })
+        add(Item.Do(Icons.PLAY_NEXT, t("Play next")) { Stage.queue(listOf(s), true) })
         add(Sync.queueItems(listOf(s)))
-        add(Item.Do(Icons.SPARK, t("Start radio")) { Play.radio(s) })
+        add(Item.Do(Icons.SPARK, t("Start radio")) { Stage.radio(s) })
         add(Item.Line)
         if (s.album.isNotEmpty() && s.album != "YouTube") add(Item.Do(Icons.ALBUM, t("Go to album"), s.album) { openAlbum(s) })
         val who = s.everyone
@@ -1168,9 +1172,9 @@ object Yield {
     private fun listItems(songs: List<Track>, name: String?): List<Item> = buildList {
         add(Item.More(Icons.ADD, t("Add to playlist")) { playlistChoices(songs) })
         add(Item.Line)
-        add(Item.Do(Icons.PLAY_NEXT, t("Play next")) { Play.queue(songs, true) })
+        add(Item.Do(Icons.PLAY_NEXT, t("Play next")) { Stage.queue(songs, true) })
         add(Sync.queueItems(songs))
-        add(Item.Do(Icons.SHUFFLE, t("Add to queue, shuffled")) { Play.queue(songs.shuffled(), false) })
+        add(Item.Do(Icons.SHUFFLE, t("Add to queue, shuffled")) { Stage.queue(songs.shuffled(), false) })
         add(Item.Line)
         addAll(Downloads.items(songs, name))
     }
@@ -1210,7 +1214,7 @@ object Yield {
         if (i.song != null) return menu(i.song, at = at)
         val songs = songsOf(i.view)
         menu = Menu(buildList {
-            if (!songs.isNullOrEmpty()) { add(Item.Do(Icons.PLAY, t("Play")) { Play.all(songs, false) }); add(Item.Do(Icons.SHUFFLE, t("Shuffle play")) { Play.all(songs, true) }); add(Item.Line) }
+            if (!songs.isNullOrEmpty()) { add(Item.Do(Icons.PLAY, t("Play")) { Stage.all(songs, false) }); add(Item.Do(Icons.SHUFFLE, t("Shuffle play")) { Stage.all(songs, true) }); add(Item.Line) }
             add(Item.Do(Icons.PIN, t(if (isPinned(i.key)) "Unpin" else "Pin")) { togglePin(i.key) })
             if (!songs.isNullOrEmpty()) addAll(listItems(songs, i.title))
             (i.view as? View.Mine)?.let { v -> add(Item.Line); add(Item.Do(Icons.EDIT, t("Edit")) { edit(v.id) }); add(Item.Sure(Icons.REMOVE, t("Delete"), t("Sure? Tap again to delete")) { deletePlaylist(v.id) }) }
@@ -1226,18 +1230,18 @@ object Yield {
         tile.song?.takeIf { tile.kind == TileKind.Track }?.let { return menu(it, at = at) }
         val items = buildList {
             if (tile.kind == TileKind.Mix) {
-                add(Item.Do(Icons.PLAY, t("Play")) { Play.list(tile.tracks, 0, false) }); add(Item.Do(Icons.SHUFFLE, t("Shuffle play")) { Play.all(tile.tracks, true) }); add(Item.Line)
+                add(Item.Do(Icons.PLAY, t("Play")) { Stage.list(tile.tracks, 0, false) }); add(Item.Do(Icons.SHUFFLE, t("Shuffle play")) { Stage.all(tile.tracks, true) }); add(Item.Line)
                 addAll(listItems(tile.tracks, tile.title)); add(Item.Line)
             } else if (tile.kind != TileKind.Category) {
                 fun fetched(icon: Icon, text: String, then: (Page) -> Unit) = Item.Do(icon, t(text)) {
                     val n = working(tf("Loading “{0}”", tile.title))
                     work({ pageOf(tile) }) { r -> drop(n); r.onSuccess(then).onFailure { fail(tf("Couldn't load “{0}”", tile.title), it) } }
                 }
-                add(fetched(Icons.PLAY, "Play") { Play.list(it.songs, 0, false) })
-                add(fetched(Icons.SHUFFLE, "Shuffle play") { Play.all(it.songs, true) })
+                add(fetched(Icons.PLAY, "Play") { Stage.list(it.songs, 0, false) })
+                add(fetched(Icons.SHUFFLE, "Shuffle play") { Stage.all(it.songs, true) })
                 add(Item.Line)
-                add(fetched(Icons.PLAY_NEXT, "Play next") { Play.queue(it.songs, true) })
-                add(fetched(Icons.PLAY_LAST, "Add to queue") { Play.queue(it.songs, false) })
+                add(fetched(Icons.PLAY_NEXT, "Play next") { Stage.queue(it.songs, true) })
+                add(fetched(Icons.PLAY_LAST, "Add to queue") { Stage.queue(it.songs, false) })
                 add(fetched(Icons.DOWNLOAD, "Download") { Downloads.add(it.songs, it.title) })
                 val link = tile.id?.let { id -> when (tile.kind) {
                     TileKind.Album -> "https://music.youtube.com/browse/$id"
@@ -1268,9 +1272,9 @@ object Yield {
     }
     /** Plays a tile's songs without opening it. */
     fun play(tile: Tile) {
-        if (tile.tracks.isNotEmpty()) return Play.list(tile.tracks, 0, false)
+        if (tile.tracks.isNotEmpty()) return Stage.list(tile.tracks, 0, false)
         val n = working(tf("Loading “{0}”", tile.title))
-        work({ pageOf(tile) }) { r -> drop(n); r.onSuccess { Play.list(it.songs, 0, false) }.onFailure { fail(tf("Couldn't load “{0}”", tile.title), it) } }
+        work({ pageOf(tile) }) { r -> drop(n); r.onSuccess { Stage.list(it.songs, 0, false) }.onFailure { fail(tf("Couldn't load “{0}”", tile.title), it) } }
     }
 
     // ---------------------------------------------------------------- the phone around it

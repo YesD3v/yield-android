@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +77,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
+import com.yesd3v.yieldmusic.Sync
 import com.yesd3v.yieldmusic.Item
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.Track
@@ -149,13 +153,13 @@ fun pickOutput(c: Context) {
 
 @Composable
 fun BoxScope.PlayerLayer() {
-    val s = Play.current ?: return
+    val s = Stage.current ?: run { LaunchedEffect(Yield.player) { if (Yield.player) { Yield.player = false; if (Stage.far) openDevices() } }; return }
     LaunchedEffect(Yield.player) { val to = if (Yield.player) 1f else 0f; if (Sheet.v.targetValue != to) Sheet.v.animateTo(to, springy(if (Yield.player) 300f else 340f, 0.9f)) }
     val on by remember { derivedStateOf { Sheet.v.value > 0.0005f } }
     LaunchedEffect(on, Yield.player, Sheet.near) { if (!on && !Yield.player && Sheet.near) { delay(5000); Sheet.near = false } }
     if (!on && !Yield.player && !Sheet.near) return
     CompositionLocalProvider(LocalColors provides Dark) { Player(s) }
-    BackHandler(Yield.player && Yield.menu == null && !Sheet.sound && !Sheet.words) { if (Sheet.mode != 0) Sheet.mode = 0 else Yield.player = false }
+    BackHandler(Yield.player && !Yield.full && Yield.menu == null && !Sheet.sound && !Sheet.words) { if (Sheet.mode != 0) Sheet.mode = 0 else Yield.player = false }
 }
 
 @Composable
@@ -187,7 +191,7 @@ private fun Player(s: Track) {
         var chrome by remember { mutableStateOf(true) }
         var touched by remember { mutableIntStateOf(0) }
         val hides = Sheet.mode == 1 && Yield.set.barHides && LyricsNow.lines.isNotEmpty()
-        LaunchedEffect(hides, touched, Play.playing, Sheet.scrub != null) { chrome = true; if (hides && Play.playing && Sheet.scrub == null) { delay((Yield.set.barSeconds * 1000).toLong()); chrome = false } }
+        LaunchedEffect(hides, touched, Stage.playing, Sheet.scrub != null) { chrome = true; if (hides && Stage.playing && Sheet.scrub == null) { delay((Yield.set.barSeconds * 1000).toLong()); chrome = false } }
         val bar by animateFloatAsState(if (chrome) 1f else 0f, glide(if (chrome) 260 else 520), label = "chrome")
 
         Box(Modifier.fillMaxSize().graphicsLayer {
@@ -208,14 +212,14 @@ private fun Player(s: Track) {
                     Row(verticalAlignment = Alignment.CenterVertically) { Moving(s.title, type(17f, 700), Modifier.weight(1f, false)); Marks(s); LosslessMark(s) }
                     Moving(s.artist, type(14.5f, 500), Modifier.padding(top = 1.dp).tap(0.97f, s.artist) { artistOf(s) }) { it.subtle }
                 }
-                Box(Modifier.size(44.dp).tap(0.8f, t(if (Yield.isLiked(s)) "Remove from Liked Songs" else "Add to Liked Songs")) { Yield.toggleLike(s) }, Alignment.Center) { Heart(Yield.isLiked(s), 24.dp) { it.text } }
+                Box(Modifier.size(44.dp).tap(0.8f, t(if (Stage.isLiked(s)) "Remove from Liked Songs" else "Add to Liked Songs")) { Stage.toggleLike(s) }, Alignment.Center) { Heart(Stage.isLiked(s), 24.dp) { it.text } }
                 IconButton(Icons.DOTS_THREE, t("More"), box = 44.dp, icon = 21.dp, ink = { it.text }) { Yield.menu(s) }
             }
             // The handle.
             val colors = LocalColors.current
             Spacer(Modifier.align(Alignment.TopCenter).padding(top = top + 4.dp).size(90.dp, 22.dp).tap(0.9f, t("Close")) { Yield.player = false }.drawBehind { drawRoundRect(colors.p.text.copy(alpha = 0.32f), Offset(center.x - 19.dp.toPx(), center.y - 2.4.dp.toPx()), Size(38.dp.toPx(), 4.8.dp.toPx()), CornerRadius(3.dp.toPx())) })
             Controls(s, Modifier.align(Alignment.BottomCenter).padding(bottom = low + 8.dp), { m }, { bar }, chrome) { touched++ }
-            if (Yield.set.showStats) StatsNote(Modifier.align(Alignment.TopStart).padding(top = headLow + 2.dp, start = 16.dp))
+            if (Yield.set.showStats && !Stage.far) StatsNote(Modifier.align(Alignment.TopStart).padding(top = headLow + 2.dp, start = 16.dp))
         }
         BigCover(s, big, head, { m })
     }
@@ -228,7 +232,7 @@ private fun artistOf(s: Track) { s.everyone.firstOrNull()?.let(Yield::open) }
 private fun BigCover(s: Track, big: Rect, head: Rect, mode: () -> Float) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val plays = Play.playing || Play.busy
+    val plays = Stage.playing || Stage.busy
     // Paused, it steps back; when the music goes on it comes forward again.
     val near by animateFloatAsState(if (plays) 1f else 0f, springy(190f, 0.72f), label = "near")
     val aside = remember { Animatable(0f) }
@@ -272,7 +276,7 @@ private fun BigCover(s: Track, big: Rect, head: Rect, mode: () -> Float) {
                         c.consume()
                         val far = size.width * 0.24f
                         val x = aside.value
-                        if (abs(x) > far) scope.launch { aside.animateTo(sign(x) * size.width * 1.25f, glide(170)); if (x < 0) Play.skip(true) else Play.previous(); aside.snapTo(-sign(x) * size.width * 0.5f); aside.animateTo(0f, springy(260f, 0.85f)) }
+                        if (abs(x) > far) scope.launch { aside.animateTo(sign(x) * size.width * 1.25f, glide(170)); if (x < 0) Stage.skip() else Stage.previous(); aside.snapTo(-sign(x) * size.width * 0.5f); aside.animateTo(0f, springy(260f, 0.85f)) }
                         else scope.launch { aside.animateTo(0f, springy()) }
                     }
                     break
@@ -331,6 +335,7 @@ private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () ->
             if (there) {
                 GlassButton(Icons.TRANSLATE, t("Translate lyrics"), w = 48.dp, h = 42.dp, on = Yield.set.translateLyrics, busy = LyricsNow.translating) { touch(); Yield.change { copy(translateLyrics = !translateLyrics) }; LyricsNow.translate(true) }
                 GlassButton(Icons.TEXT_SIZE, t("Lyrics"), w = 48.dp, h = 42.dp) { touch(); Sheet.words = true }
+                GlassButton(Icons.FULL_SCREEN, t("Full screen"), w = 48.dp, h = 42.dp) { Yield.full = true }
             }
         } else Row(Modifier.fillMaxWidth().height(66.dp).graphicsLayer { alpha = (1 - m * 1.8f).coerceIn(0f, 1f); translationY = -m * 40.dp.toPx() }, verticalAlignment = Alignment.CenterVertically) {
             if (m < 0.6f) {
@@ -339,7 +344,7 @@ private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () ->
                     Moving(s.artist, type(17f, 500), Modifier.padding(top = 1.dp).tap(0.97f, s.artist) { artistOf(s) }) { it.subtle }
                 }
                 Spacer(Modifier.width(8.dp))
-                Box(Modifier.size(46.dp).tap(0.8f, t(if (Yield.isLiked(s)) "Remove from Liked Songs" else "Add to Liked Songs")) { Yield.toggleLike(s) }, Alignment.Center) { Heart(Yield.isLiked(s), 27.dp) { it.text } }
+                Box(Modifier.size(46.dp).tap(0.8f, t(if (Stage.isLiked(s)) "Remove from Liked Songs" else "Add to Liked Songs")) { Stage.toggleLike(s) }, Alignment.Center) { Heart(Stage.isLiked(s), 27.dp) { it.text } }
                 IconButton(Icons.DOTS_THREE, t("More"), box = 44.dp, icon = 23.dp, ink = { it.text }) { Yield.menu(s) }
             }
         }
@@ -349,41 +354,74 @@ private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () ->
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().height(80.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 if (there || Sheet.mode != 1) {
-                    Small(if (Play.smart) Icons.BOLT else Icons.SHUFFLE, t(if (Play.smart) "Smart shuffle" else "Shuffle"), Play.shuffle) { Play.toggleShuffle() }
-                    Box(Modifier.size(64.dp).tap(0.82f, t("Previous")) { Play.previous() }, Alignment.Center) { Ico(Icons.PREVIOUS, 34.dp) }
-                    Box(Modifier.size(74.dp).tap(0.9f, t(if (Play.playing) "Pause" else "Play")) { Play.toggle() }.drawBehind { if (!Yield.set.plainPlay) drawCircle(colors.p.play) }, Alignment.Center) { if (Play.busy) Spinner(32.dp) { if (Yield.set.plainPlay) it.text else it.onAccent } else PlayPause(Play.playing, if (Yield.set.plainPlay) 46.dp else 36.dp) { if (Yield.set.plainPlay) it.text else it.onAccent } }
-                    Box(Modifier.size(64.dp).tap(0.82f, t("Next")) { Play.skip(true) }, Alignment.Center) { Ico(Icons.NEXT, 34.dp) }
-                    Small(if (Play.repeat == Repeat.One) Icons.REPEAT_ONE else Icons.REPEAT, t("Repeat"), Play.repeat != Repeat.Off) { Play.cycleRepeat() }
+                    Small(if (Stage.smart) Icons.BOLT else Icons.SHUFFLE, t(if (Stage.smart) "Smart shuffle" else "Shuffle"), Stage.shuffle) { Stage.toggleShuffle() }
+                    Box(Modifier.size(64.dp).tap(0.82f, t("Previous")) { Stage.previous() }, Alignment.Center) { Ico(Icons.PREVIOUS, 34.dp) }
+                    Box(Modifier.size(74.dp).tap(0.9f, t(if (Stage.playing) "Pause" else "Play")) { Stage.toggle() }.drawBehind { if (!Yield.set.plainPlay) drawCircle(colors.p.play) }, Alignment.Center) { if (Stage.busy) Spinner(32.dp) { if (Yield.set.plainPlay) it.text else it.onAccent } else PlayPause(Stage.playing, if (Yield.set.plainPlay) 46.dp else 36.dp) { if (Yield.set.plainPlay) it.text else it.onAccent } }
+                    Box(Modifier.size(64.dp).tap(0.82f, t("Next")) { Stage.skip() }, Alignment.Center) { Ico(Icons.NEXT, 34.dp) }
+                    Small(if (Stage.repeat == Repeat.One) Icons.REPEAT_ONE else Icons.REPEAT, t("Repeat"), Stage.repeat != Repeat.Off) { Stage.cycleRepeat() }
                 }
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth().height(34.dp), verticalAlignment = Alignment.CenterVertically) {
                 Ico(Icons.VOLUME_LOW, 17.dp) { it.subtle }
-                Slide(Loud.level, Modifier.weight(1f).padding(horizontal = 12.dp), 34.dp, 5.dp, false, { it.rail.fade(0.7f) }, { it.text.copy(alpha = 0.85f) }, { Loud.set(it, true) }) { Loud.set(it) }
+                Loudness(Modifier.weight(1f).padding(horizontal = 12.dp))
                 Ico(Icons.VOLUME, 18.dp) { it.subtle }
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 if (there || Sheet.mode != 1) {
-                    Small(Icons.LYRICS, t("Lyrics"), Sheet.mode == 1) { Sheet.mode = if (Sheet.mode == 1) 0 else 1 }
-                    Small(Icons.EQUALIZER, t("Speed and effects"), Sheet.sound) { Sheet.sound = true }
-                    Small(Icons.OUTPUT, t("Speakers and headphones"), false) { pickOutput(context) }
-                    if (com.yesd3v.yieldmusic.Sync.devices.any { it.remote.on }) { var where by remember { mutableStateOf<Rect?>(null) }; Small(Icons.COMPUTER, t("Devices"), com.yesd3v.yieldmusic.Sync.players.isNotEmpty(), { where = it }) { openDevices(where) } }
-                    var at by remember { mutableStateOf<Rect?>(null) }
-                    Small(Icons.MOON, t("Sleep timer"), Play.sleepAt != null || Play.sleepAfter, { at = it }) { sleepMenu(at) }
-                    Small(Icons.QUEUE, t("Queue"), Sheet.mode == 2) { Sheet.mode = if (Sheet.mode == 2) 0 else 2 }
+                    val shown = Yield.set.playerButtons.filter { k -> when (k) { "devices" -> Sync.devices.any { it.remote.on }; "sound", "speakers", "sleep" -> !Stage.far; else -> true } }
+                    for (k in shown) key(k) { Tool(k, s, shown.size, context) }
                 }
             }
         }
     }
 }
 
+/** How loud it is: here, or on the device that's controlled. */
+@Composable
+fun Loudness(modifier: Modifier) {
+    val far = Stage.far
+    Slide(if (far) Stage.volume else Loud.level, modifier, 34.dp, 5.dp, false, { it.rail.fade(0.7f) }, { it.text.copy(alpha = 0.85f) }, { if (Stage.far) Stage.loud(it, true) else Loud.set(it, true) }) { if (Stage.far) Stage.loud(it, false) else Loud.set(it) }
+}
+
+/** One of the buttons that were chosen for the player's bar. What only changes the sound of this phone isn't there while another device is controlled. */
+@Composable
+private fun RowScope.Tool(k: String, s: Track, many: Int, context: Context) {
+    var at by remember { mutableStateOf<Rect?>(null) }
+    val wide = Modifier.weight(1f).height(40.dp)
+    when (k) {
+        "lyrics" -> Small(Icons.LYRICS, t("Lyrics"), Sheet.mode == 1, wide = wide) { Sheet.mode = if (Sheet.mode == 1) 0 else 1 }
+        "sound" -> Small(Icons.EQUALIZER, t("Speed and effects"), Sheet.sound, wide = wide) { Sheet.sound = true }
+        "speakers" -> Small(Icons.OUTPUT, t("Speakers and headphones"), false, wide = wide) { pickOutput(context) }
+        "devices" -> {
+            val d = Sync.driven
+            if (d == null || many >= 6) Small(iconOfDevice(d), t("Devices"), d != null, { at = it }, wide) { openDevices(at) }
+            else {
+                // (It says which one it is.)
+                val colors = LocalColors.current
+                Row(Modifier.weight(2.4f).height(40.dp).whereIs { at = it }.tap(0.94f, t("Devices")) { openDevices(at) }.drawBehind { drawRoundRect(if (colors.p.glass) Color.White.copy(alpha = 0.17f) else colors.p.accent.copy(alpha = 0.16f), cornerRadius = CornerRadius(13.dp.toPx())) }.padding(horizontal = 12.dp), Arrangement.Center, Alignment.CenterVertically) {
+                    Ico(iconOfDevice(d), 20.dp) { it.accent }
+                    Txt(d.name, type(13.5f, 700), Modifier.padding(start = 7.dp)) { it.accent }
+                }
+            }
+        }
+        "sleep" -> Small(Icons.MOON, t("Sleep timer"), Play.sleepAt != null || Play.sleepAfter, { at = it }, wide) { sleepMenu(at) }
+        "queue" -> Small(Icons.QUEUE, t("Queue"), Sheet.mode == 2, wide = wide) { Sheet.mode = if (Sheet.mode == 2) 0 else 2 }
+        "full" -> Small(Icons.FULL_SCREEN, t("Full screen"), false, wide = wide) { Yield.full = true }
+        "playlist" -> Small(Icons.NEW_LIST, t("Add to playlist"), false, { at = it }, wide) { Yield.menu = Yield.Menu(Yield.playlistChoices(listOf(s)), at = at) }
+        "radio" -> Small(Icons.SPARK, t("Start radio"), false, wide = wide) { Stage.radio(s) }
+        "download" -> Small(Icons.DOWNLOAD, t("Download"), com.yesd3v.yieldmusic.data.Offline.has(s.key), { at = it }, wide) { Yield.menu = Yield.Menu(com.yesd3v.yieldmusic.Downloads.items(listOf(s), null), at = at) }
+        "share" -> Small(Icons.SHARE, t("Share"), false, wide = wide) { Yield.share(s) }
+    }
+}
+
 /** One of the player's small buttons: lit, it stands on a plate. */
 @Composable
-private fun Small(i: Icon, label: String, on: Boolean, at: ((Rect) -> Unit)? = null, act: () -> Unit) {
+fun Small(i: Icon, label: String, on: Boolean, at: ((Rect) -> Unit)? = null, wide: Modifier = Modifier.size(46.dp, 40.dp), act: () -> Unit) {
     val colors = LocalColors.current
     val v by animateFloatAsState(if (on) 1f else 0f, glide(240), label = "on")
-    Box(Modifier.size(46.dp, 40.dp).then(if (at != null) Modifier.whereIs(at) else Modifier).tap(0.84f, label, act = act).drawBehind { if (v > 0) drawRoundRect((if (colors.p.glass) Color.White.copy(alpha = 0.17f) else colors.p.accent.copy(alpha = 0.16f)).fade(v), cornerRadius = CornerRadius(13.dp.toPx())) }, Alignment.Center) { Morph(i, 23.dp) { it.text.copy(alpha = 0.78f).mix(it.accent, v) } }
+    Box(wide.then(if (at != null) Modifier.whereIs(at) else Modifier).tap(0.84f, label, act = act).drawBehind { if (v > 0) { val w = size.width.coerceAtMost(48.dp.toPx()); drawRoundRect((if (colors.p.glass) Color.White.copy(alpha = 0.17f) else colors.p.accent.copy(alpha = 0.16f)).fade(v), Offset((size.width - w) / 2, 0f), Size(w, size.height), CornerRadius(13.dp.toPx())) } }, Alignment.Center) { Morph(i, 23.dp) { it.text.copy(alpha = 0.78f).mix(it.accent, v) } }
 }
 
 fun sleepMenu(at: Rect?) {
@@ -409,7 +447,7 @@ fun Seek(modifier: Modifier = Modifier) {
             awaitEachGesture {
                 val d = awaitFirstDown()
                 d.consume()
-                val start = if (Play.length > 0) (shown / Play.length).toFloat().coerceIn(0f, 1f) else 0f
+                val start = if (Stage.length > 0) (shown / Stage.length).toFloat().coerceIn(0f, 1f) else 0f
                 var v = start
                 held = true
                 var moved = false
@@ -419,20 +457,20 @@ fun Seek(modifier: Modifier = Modifier) {
                     c.consume()
                     if (!c.pressed) { if (!moved) v = (d.position.x / size.width).coerceIn(0f, 1f); break }
                     if (!moved && abs(c.position.x - d.position.x) > viewConfiguration.touchSlop / 2) moved = true
-                    if (moved) { v = (v + (c.position.x - c.previousPosition.x) / size.width).coerceIn(0f, 1f); Sheet.scrub = v * Play.length }
+                    if (moved) { v = (v + (c.position.x - c.previousPosition.x) / size.width).coerceIn(0f, 1f); Sheet.scrub = v * Stage.length }
                 }
-                val to = v * Play.length
+                val to = v * Stage.length
                 Sheet.scrub = to
                 held = false
-                Play.seek(to)
+                Stage.seek(to)
             }
         }.drawBehind {
             val p = colors.p
             val th = 6.dp.toPx() * (1 + 0.85f * big)
             val out = 4.dp.toPx() * big
             val y = center.y - th / 2
-            val v = if (Play.length > 0) (shown / Play.length).toFloat().coerceIn(0f, 1f) else 0f
-            val load = if (Play.length > 0) (Play.buffered / Play.length).toFloat().coerceIn(0f, 1f) else 0f
+            val v = if (Stage.length > 0) (shown / Stage.length).toFloat().coerceIn(0f, 1f) else 0f
+            val load = if (Stage.length > 0) (Stage.buffered / Stage.length).toFloat().coerceIn(0f, 1f) else 0f
             val full = size.width + 2 * out
             drawRoundRect(p.rail.fade(0.62f), Offset(-out, y), Size(full, th), CornerRadius(th / 2))
             if (load > v) drawRoundRect(p.rail.fade(0.5f), Offset(-out, y), Size(full * load, th), CornerRadius(th / 2))
@@ -440,7 +478,7 @@ fun Seek(modifier: Modifier = Modifier) {
         })
         Row(Modifier.fillMaxWidth().padding(top = 1.dp).graphicsLayer { translationY = 3.dp.toPx() * big }) {
             val a by remember { derivedStateOf { clock(shown) } }
-            val b by remember { derivedStateOf { "-" + clock((Play.length - shown).coerceAtLeast(0.0)) } }
+            val b by remember { derivedStateOf { "-" + clock((Stage.length - shown).coerceAtLeast(0.0)) } }
             Txt(a, type(12.5f, 600)) { it.subtle.mix(it.text, big) }
             Spacer(Modifier.weight(1f))
             Txt(b, type(12.5f, 600)) { it.subtle.mix(it.text, big) }
@@ -452,7 +490,7 @@ fun Seek(modifier: Modifier = Modifier) {
 @Composable
 private fun StatsNote(modifier: Modifier) {
     var words by remember { mutableStateOf("") }
-    LaunchedEffect(Play.current?.key) { while (true) { words = com.yesd3v.yieldmusic.play.Engine.about(); delay(1000) } }
+    LaunchedEffect(Stage.current?.key) { while (true) { words = com.yesd3v.yieldmusic.play.Engine.about(); delay(1000) } }
     val colors = LocalColors.current
     Txt(words, type(11f, 500, line = 1.45f), modifier.drawBehind { drawRoundRect(Color.Black.copy(alpha = 0.55f), cornerRadius = CornerRadius(10.dp.toPx())) }.padding(horizontal = 11.dp, vertical = 8.dp), 12) { colors.p.text.copy(alpha = 0.86f) }
 }

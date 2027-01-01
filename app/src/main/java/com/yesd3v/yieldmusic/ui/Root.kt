@@ -31,11 +31,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Open
 import com.yesd3v.yieldmusic.Tab
 import com.yesd3v.yieldmusic.View
 import com.yesd3v.yieldmusic.Yield
-import com.yesd3v.yieldmusic.play.Play
 
 /** Back by one page, and the cover flies back to where it came from. */
 fun goBack() {
@@ -67,7 +67,7 @@ fun Root() {
     SideEffect { activity?.window?.let { w -> WindowCompat.getInsetsController(w, view).apply { isAppearanceLightStatusBars = bright; isAppearanceLightNavigationBars = light } } }
     // The background is made of what's open, or of what plays.
     val shown = Yield.top?.takeIf { !Yield.player }?.let { o -> if (o.view is View.Setting || o.view is View.Shelf) null else o.page?.image ?: o.image }
-    LaunchedEffect(shown, Play.current?.key, Yield.coversFound, set.halftone) { Yield.backdrop(shown) }
+    LaunchedEffect(shown, Stage.current?.key, Yield.coversFound, set.halftone) { Yield.backdrop(shown) }
     LaunchedEffect(Yield.mood) { Glare.follow(Yield.mood) }
 
     CompositionLocalProvider(LocalOverscrollFactory provides remember(density, scope) { RubberFactory(scope, density) }) {
@@ -77,12 +77,13 @@ fun Root() {
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().behind(all)) {
                 // (With the player all the way up there's nothing to be seen of what's under it.)
-                Box(Modifier.fillMaxSize().drawWithContent { if (Sheet.v.value < 1f) drawContent() }.behind(pages)) {
+                Box(Modifier.fillMaxSize().drawWithContent { if (Sheet.v.value < 1f && !Yield.full) drawContent() }.behind(pages)) {
                     Box(Modifier.fillMaxSize().behind(ground)) { Backdrop() }
                     CompositionLocalProvider(LocalGround provides ground, LocalBehind provides ground) { Box(Modifier.fillMaxSize().nestedScroll(Fold)) { Pages() } }
                 }
                 CompositionLocalProvider(LocalBehind provides pages) { BottomBar() }
                 PlayerLayer()
+                FullLayer()
             }
             CompositionLocalProvider(LocalBehind provides all) {
                 Sheets()

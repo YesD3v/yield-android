@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Item
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.rtl
@@ -75,7 +76,6 @@ import com.yesd3v.yieldmusic.look.Palette
 import com.yesd3v.yieldmusic.look.fade
 import com.yesd3v.yieldmusic.look.mix
 import com.yesd3v.yieldmusic.play.LyricsNow
-import com.yesd3v.yieldmusic.play.Play
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -223,13 +223,13 @@ fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
         if (f == null) {
             if (LyricsNow.busy || lines.isNotEmpty()) Waiting(Modifier.padding(start = side + 2.dp, top = maxHeight * ANCHOR))
             else Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { bars(true) } }.padding(bottom = low), Alignment.Center) {
-                if (Yield.cutOff && !Play.playing) Ico(Icons.OFFLINE, 70.dp) { it.faint } else Txt("${t("No")}\n${t("lyrics")}", type(58f, 800, true, 1.1f, 1.02f, TextAlign.Center), lines = 2) { it.ghost.fade(1.5f) }
+                if (Yield.cutOff && !Stage.playing) Ico(Icons.OFFLINE, 70.dp) { it.faint } else Txt("${t("No")}\n${t("lyrics")}", type(58f, 800, true, 1.1f, 1.02f, TextAlign.Center), lines = 2) { it.ghost.fade(1.5f) }
             }
             return@BoxWithConstraints
         }
         // Every frame: which line it is, and how far each is on its way.
         // While the progress bar is dragged, they go along with it.
-        LaunchedEffect(f) { while (true) withFrameNanos { n -> val s = Sheet.scrub; f.step(n / 1e9, (s ?: Play.position) - LyricsNow.shift, s != null) } }
+        LaunchedEffect(f) { while (true) withFrameNanos { n -> val s = Sheet.scrub; f.step(n / 1e9, (s ?: Stage.position) - LyricsNow.shift, s != null) } }
         val rubber = rememberRubber()
         val scroll = rememberScrollableState { d -> if (abs(d) > 0.5f) bars(d > 0); f.by(d) }
         LaunchedEffect(scroll.isScrollInProgress, rubber.isInProgress, f) { if (f.laid.synced && f.held && !scroll.isScrollInProgress && !rubber.isInProgress) { delay(2000); f.release() } }
@@ -248,7 +248,7 @@ fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
                 val at = f.drawn(f.now)
                 val i = f.laid.rows.indexOfFirst { r -> val y = r.y - at; o.y in y - 6..y + r.h + 6 }
                 val time = f.laid.rows.getOrNull(i)?.line?.time
-                if (o.y < size.height - floor && time != null) { Play.seek((time + LyricsNow.shift).coerceAtLeast(0.0)); if (f.held) f.release() } else tapped(true)
+                if (o.y < size.height - floor && time != null) { Stage.seek((time + LyricsNow.shift).coerceAtLeast(0.0)); if (f.held) f.release() } else tapped(true)
                 touch()
             }
         }.overscroll(rubber)) {

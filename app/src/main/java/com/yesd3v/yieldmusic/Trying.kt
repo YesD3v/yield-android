@@ -67,6 +67,9 @@ object Trying {
                 if (v == "new") Yield.buildHome(kotlin.random.Random.nextLong())
             }
             "sync" -> Sync.pretend(v)
+            "full" -> { Yield.player = v != "off"; Yield.later(900) { Yield.full = v != "off"; if (v == "wide") com.yesd3v.yieldmusic.ui.turn(true) } }
+            "buttons" -> Yield.choosing = v != "off"
+            "devices" -> com.yesd3v.yieldmusic.ui.openDevices()
             "say" -> Yield.done(v)
             "work" -> Yield.working(v)
             "fail" -> Yield.fail(v)

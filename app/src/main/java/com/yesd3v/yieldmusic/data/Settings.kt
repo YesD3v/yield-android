@@ -96,6 +96,7 @@ data class Settings(
     /** How the internet is reached: "system", "none" or "own"; that one's address; and whether only YouTube goes through it. */ val proxyMode: String = "system", val proxy: String = "", val proxyOnlyYoutube: Boolean = false,
     /** Your own lossless files are played instead of the stream of the same song, and left as they are. */ val lossless: Boolean = false,
     /** Whether there is a circle behind play: "auto" (not on Liquid Glass), "circle" or "plain". */ val playLook: String = "auto",
+    /** The buttons at the lower end of the player, in their order. */ val playerButtons: List<String> = listOf("lyrics", "sound", "speakers", "devices", "sleep", "queue"),
     val rest: Map<String, Any?> = emptyMap(),
 ) {
     val halftone get() = look == "halftone"
@@ -115,11 +116,14 @@ data class Settings(
             "GenreDots" to genreDots, "GenreIcons" to genreIcons, "GenreNames" to genreNames, "GenreDynamic" to genreDynamic, "ServiceCorner" to serviceCorner, "ThemeId" to themeId, "OwnThemes" to ownThemes.map { it.json() },
             "BackdropMode" to backdropMode, "BackdropColor1" to backdropColor1, "BackdropColor2" to backdropColor2, "BackdropMotion" to backdropMotion, "DoubleClick" to tapSong, "EqOwn" to eqOwn.map { it.json() },
             "OfflineMode" to offlineMode, "DownloadLyrics" to downloadLyrics, "ImportCheck" to importCheck, "CacheLimitMb" to cacheLimitMb, "NewMusic" to newMusic, "NewMusicFrom" to newMusicFrom, "ShowStats" to showStats, "ShowLocal" to showLocal, "UpdatesAuto" to updatesAuto, "SkippedUpdate" to skippedUpdate,
-            "ProxyMode" to proxyMode, "Proxy" to proxy, "ProxyOnlyYoutube" to proxyOnlyYoutube, "Lossless" to lossless, "PlayLook" to playLook))
+            "ProxyMode" to proxyMode, "Proxy" to proxy, "ProxyOnlyYoutube" to proxyOnlyYoutube, "Lossless" to lossless, "PlayLook" to playLook, "PhoneButtons" to playerButtons))
     }
 
     companion object {
         /** What the Library can show, top to bottom. */
+        /** What can be in the player's bar, and how many of them fit next to each other. */
+        val BUTTONS = listOf("lyrics", "sound", "speakers", "devices", "sleep", "queue", "full", "playlist", "radio", "download", "share")
+        const val MOST_BUTTONS = 7
         val SECTIONS = listOf("playlists", "artists", "albums", "songs", "downloads", "local")
 
         fun read(j: Json): Settings {
@@ -139,7 +143,7 @@ data class Settings(
                 b("GenreDots", true), b("GenreIcons", true), b("GenreNames", true), b("GenreDynamic", false), b("ServiceCorner", true), j["ThemeId"].str, j["OwnThemes"].list.map(ColorTheme::read),
                 s("BackdropMode", d.backdropMode), s("BackdropColor1", d.backdropColor1), s("BackdropColor2", d.backdropColor2), b("BackdropMotion", false), s("DoubleClick", d.tapSong), j["EqOwn"].list.map(EqCurve::read),
                 b("OfflineMode", false), b("DownloadLyrics", true), b("ImportCheck", true), j["CacheLimitMb"].int ?: d.cacheLimitMb, b("NewMusic", true), s("NewMusicFrom", d.newMusicFrom), b("ShowStats", false), b("ShowLocal", false), b("UpdatesAuto", false), j["SkippedUpdate"].str,
-                s("ProxyMode", d.proxyMode), s("Proxy", ""), b("ProxyOnlyYoutube", false), b("Lossless", false), s("PlayLook", d.playLook),
+                s("ProxyMode", d.proxyMode), s("Proxy", ""), b("ProxyOnlyYoutube", false), b("Lossless", false), s("PlayLook", d.playLook), if (j["PhoneButtons"].isNull) d.playerButtons else l("PhoneButtons").filter { it in BUTTONS }.distinct().take(MOST_BUTTONS),
                 j.map,
             )
         }

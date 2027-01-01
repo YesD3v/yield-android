@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Downloads
 import com.yesd3v.yieldmusic.Got
 import com.yesd3v.yieldmusic.Open
@@ -64,7 +65,6 @@ import com.yesd3v.yieldmusic.data.tf
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
 import com.yesd3v.yieldmusic.look.mix
-import com.yesd3v.yieldmusic.play.Play
 
 /** "2 hr 14 min" */
 fun longOf(songs: List<Track>): String {
@@ -161,7 +161,7 @@ fun PageScreen(o: Open) {
             val shift = if (album) 0.dp else (-44).dp
             itemsIndexed(songs, key = { i, s -> "$i ${s.key}" }, contentType = { _, _ -> "song" }) { i, s ->
                 Column(Modifier.arriving(a).graphicsLayer { translationY = shift.toPx() }) {
-                    SongRow(s, if (album) o.songs.indexOf(s) + 1 else null, mine, note = if (album && s.artist == page.subtitle) s.durationText else null) { val q = o.songs; Play.tapped(q, if (q.size == songs.size) i else q.indexOf(s)) }
+                    SongRow(s, if (album) o.songs.indexOf(s) + 1 else null, mine, note = if (album && s.artist == page.subtitle) s.durationText else null) { val q = o.songs; Stage.tapped(q, if (q.size == songs.size) i else q.indexOf(s)) }
                     if (i < songs.size - 1) RowLine(album)
                 }
             }
@@ -192,11 +192,11 @@ private fun GhostHead() = Column(Modifier.fillMaxWidth(), horizontalAlignment = 
 private fun Buttons(o: Open) {
     val colors = LocalColors.current
     val songs = o.songs
-    val now = Play.current?.key
-    val playing = Play.playing && songs.any { it.key == now }
+    val now = Stage.current?.key
+    val playing = Stage.playing && songs.any { it.key == now }
     Row(Modifier.fillMaxWidth().padding(top = 18.dp), Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-        Box(Modifier.size(50.dp).tap(0.9f, t("Shuffle play")) { Play.all(songs, true) }.drawBehind { quiet(colors.p, 17.dp.toPx()) }, Alignment.Center) { Ico(Icons.SHUFFLE, 23.dp) { it.quietInk } }
-        Row(Modifier.height(50.dp).width(172.dp).tap(0.95f, t("Play")) { if (playing) Play.pause() else Play.all(songs, false) }.drawBehind { drawRoundRect(colors.p.accent, cornerRadius = androidx.compose.ui.geometry.CornerRadius(17.dp.toPx())) }, Arrangement.Center, Alignment.CenterVertically) {
+        Box(Modifier.size(50.dp).tap(0.9f, t("Shuffle play")) { Stage.all(songs, true) }.drawBehind { quiet(colors.p, 17.dp.toPx()) }, Alignment.Center) { Ico(Icons.SHUFFLE, 23.dp) { it.quietInk } }
+        Row(Modifier.height(50.dp).width(172.dp).tap(0.95f, t("Play")) { if (playing) Stage.pause() else Stage.all(songs, false) }.drawBehind { drawRoundRect(colors.p.accent, cornerRadius = androidx.compose.ui.geometry.CornerRadius(17.dp.toPx())) }, Arrangement.Center, Alignment.CenterVertically) {
             PlayPause(playing, 24.dp) { it.onAccent }
             Spacer(Modifier.width(9.dp))
             Txt(t(if (playing) "Pause" else "Play"), type(16.5f, 700)) { it.onAccent }
@@ -256,9 +256,9 @@ private fun ArtistScreen(o: Open) {
                         Txt(said(page.subtitle), type(14.5f, 500), Modifier.padding(top = 4.dp)) { it.subtle }
                         Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (page.songs.isNotEmpty()) {
-                                Pill(t("Play"), Icons.PLAY, Modifier.width(140.dp), true, 46.dp) { Play.all(page.songs, false) }
-                                GlassButton(Icons.SHUFFLE, t("Shuffle play"), w = 50.dp, h = 46.dp) { Play.all(page.songs, true) }
-                                page.radio?.let { r -> GlassButton(Icons.SPARK, t("Start artist mix"), w = 50.dp, h = 46.dp) { Play.artistMix(r) } }
+                                Pill(t("Play"), Icons.PLAY, Modifier.width(140.dp), true, 46.dp) { Stage.all(page.songs, false) }
+                                GlassButton(Icons.SHUFFLE, t("Shuffle play"), w = 50.dp, h = 46.dp) { Stage.all(page.songs, true) }
+                                page.radio?.let { r -> GlassButton(Icons.SPARK, t("Start artist mix"), w = 50.dp, h = 46.dp) { Stage.artistMix(r) } }
                             }
                         }
                     }

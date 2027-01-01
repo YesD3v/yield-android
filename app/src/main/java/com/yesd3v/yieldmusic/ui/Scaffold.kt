@@ -46,11 +46,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.yesd3v.yieldmusic.Stage
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
-import com.yesd3v.yieldmusic.play.Play
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -58,7 +58,7 @@ import kotlin.math.floor
 @Composable fun bottomInset() = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
 /** How much room the bar at the bottom takes. */
-@Composable fun barRoom(): Dp = bottomInset() + TABS + (if (Play.current != null) MINI else 0.dp) + 18.dp
+@Composable fun barRoom(): Dp = bottomInset() + TABS + (if (Stage.current != null || Stage.far) MINI else 0.dp) + 18.dp
 
 private val Aside = Paint()
 

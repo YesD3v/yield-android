@@ -3,12 +3,10 @@
 
 package com.yesd3v.yieldmusic.ui
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,13 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -37,11 +29,10 @@ import com.yesd3v.yieldmusic.Sync
 import com.yesd3v.yieldmusic.Sync.Step
 import com.yesd3v.yieldmusic.View
 import com.yesd3v.yieldmusic.Yield
-import com.yesd3v.yieldmusic.data.clock
 import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.data.tf
 import com.yesd3v.yieldmusic.look.Icons
-import kotlinx.coroutines.delay
+import com.yesd3v.yieldmusic.play.Play
 
 private fun iconOf(system: String) = if (system == "android" || system == "ios") Icons.PHONE else Icons.COMPUTER
 private fun kind(system: String) = when (system) { "windows" -> t("Windows PC"); "linux" -> t("Linux PC"); "android" -> t("Android phone"); "ios" -> t("iPhone"); else -> "" }
@@ -114,70 +105,15 @@ fun SyncPage() {
     }
 }
 
-// ---------------------------------------------------------------- the player of another device
+// ---------------------------------------------------------------- who is controlled
 
-/** What the button for other devices does: opens the one that's there, or says how to get one. */
+/** What the button for other devices does: a list of who can be controlled, this phone first. Without any device it says how to get one. */
 fun openDevices(at: Rect? = null) {
-    val all = Sync.players
-    when {
-        all.isEmpty() -> Yield.offer(t("No device is connected. Sync one in Settings, Device Sync")) { Yield.player = false; Yield.go(View.Setting("sync")) }
-        all.size == 1 -> Sync.open = all[0].called
-        else -> Yield.menu = Yield.Menu(all.map { d -> Item.Do(iconOf(d.system), d.name, Sync.there[d.called]?.song?.title ?: t("Nothing is playing there")) { Sync.open = d.called } }, at = at)
-    }
+    val all = Sync.devices.filter { it.remote.on }
+    if (all.isEmpty()) return Yield.offer(t("No device is connected. Sync one in Settings, Device Sync")) { Yield.player = false; Yield.go(View.Setting("sync")) }
+    Yield.menu = Yield.Menu(listOf(Item.Do(if (Sync.driving == null) Icons.CHECK else Icons.PHONE, t("This phone"), Play.current?.title ?: t("Nothing is playing")) { Sync.drive(null) }) + all.map { d ->
+        val up = d.called in Sync.up
+        Item.Do(if (Sync.driving == d.called) Icons.CHECK else iconOf(d.system), d.name, if (up) Sync.there[d.called]?.song?.title ?: t("Nothing is playing there") else t("Not in this network right now")) { if (up) Sync.drive(d.called) else Yield.tell(tf("{0} can't be reached", d.name)) }
+    }, at = at)
 }
-
-@Composable
-fun RemoteSheet() = Drawer(Sync.open?.let { o -> Sync.devices.firstOrNull { it.called == o } }, { Sync.open = null }) { d ->
-    val now = Sync.there[d.called]
-    val here = d.called in Sync.up
-    LaunchedEffect(here) { if (!here) { delay(1500); if (d.called !in Sync.up) Sync.open = null } }
-    fun order(what: String, vararg more: Pair<String, Any?>) = Sync.order(d.called, what, *more)
-    fun guess(f: (Sync.Now) -> Sync.Now) = Sync.guess(d.called, f)
-    DrawerHead(d.name, { Sync.open = null }, about = if (now?.song == null) t("Nothing is playing there") else "")
-    val s = now?.song ?: return@Drawer
-    val colors = LocalColors.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Cover(now.cover, RoundedCornerShape(16.dp), Modifier.size(92.dp), 300)
-            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Moving(s.title, type(20f, 700, true, 1.08f))
-                Txt(s.artist, type(15f, 500), Modifier.padding(top = 2.dp)) { it.subtle }
-            }
-            Box(Modifier.size(46.dp).tap(0.8f, t(if (now.liked) "Remove from Liked Songs" else "Add to Liked Songs")) { guess { it.copy(liked = !it.liked) }; order("like", "key" to s.key) }, Alignment.Center) { Heart(now.liked, 25.dp) { it.text } }
-            var at by remember { mutableStateOf<Rect?>(null) }
-            Box(Modifier.size(42.dp).whereIs { at = it }.tap(0.84f, t("Add to playlist")) {
-                // (With the library alike on both, the lists are the same ones. It's still the other one that does it.)
-                Yield.menu = Yield.Menu(now.lists.map { (id, name) -> Item.Do(Icons.PLAYLIST, name) { order("keep", "list" to id) } }, at = at)
-            }, Alignment.Center) { Ico(Icons.ADD, 22.dp) }
-        }
-        // Where the song is.
-        var time by remember { mutableFloatStateOf(0f) }
-        var held by remember { mutableStateOf<Float?>(null) }
-        LaunchedEffect(now) { while (true) { time = now.position.toFloat(); delay(250) } }
-        val long = now.length.toFloat().coerceAtLeast(1f)
-        Slide(held ?: (time / long).coerceIn(0f, 1f), Modifier.fillMaxWidth().padding(top = 12.dp), 30.dp, 5.dp, done = { v -> held = null; guess { it.copy(at = v * it.length) }; order("seek", "at" to v.toDouble() * now.length) }) { held = it }
-        Row(Modifier.fillMaxWidth()) { Txt(clock((held?.times(long) ?: time).toDouble()), type(12.5f, 600), Modifier.weight(1f)) { it.subtle }; Txt(clock(now.length), type(12.5f, 600)) { it.subtle } }
-        Row(Modifier.fillMaxWidth().height(76.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            IconButton(if (now.shuffle == 2) Icons.BOLT else Icons.SHUFFLE, t("Shuffle"), box = 46.dp, on = now.shuffle > 0, ink = { if (now.shuffle > 0) it.accent else it.subtle }) { guess { it.copy(shuffle = if (it.shuffle == 0) 1 else 0) }; order("shuffle") }
-            Box(Modifier.size(58.dp).tap(0.82f, t("Previous")) { order("previous") }, Alignment.Center) { Ico(Icons.PREVIOUS, 31.dp) }
-            Box(Modifier.size(68.dp).tap(0.9f, t(if (now.playing) "Pause" else "Play")) { guess { it.copy(playing = !it.playing) }; order("toggle") }.drawBehind { if (!Yield.set.plainPlay) drawCircle(colors.p.play) }, Alignment.Center) { PlayPause(now.playing, if (Yield.set.plainPlay) 42.dp else 33.dp) { if (Yield.set.plainPlay) it.text else it.onAccent } }
-            Box(Modifier.size(58.dp).tap(0.82f, t("Next")) { order("next") }, Alignment.Center) { Ico(Icons.NEXT, 31.dp) }
-            IconButton(if (now.repeat == 2) Icons.REPEAT_ONE else Icons.REPEAT, t("Repeat"), box = 46.dp, on = now.repeat > 0, ink = { if (now.repeat > 0) it.accent else it.subtle }) { guess { it.copy(repeat = (it.repeat + 1) % 3) }; order("repeat") }
-        }
-        var loud by remember { mutableStateOf<Float?>(null) }
-        Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Ico(Icons.VOLUME_LOW, 17.dp) { it.subtle }
-            Slide(loud ?: now.volume, Modifier.weight(1f).padding(horizontal = 12.dp), 34.dp, 5.dp, false, { it.rail }, { it.text.copy(alpha = 0.85f) }, { v -> loud = null; guess { it.copy(volume = v) }; order("volume", "to" to v.toDouble()) }) { loud = it }
-            Ico(Icons.VOLUME, 18.dp) { it.subtle }
-        }
-        if (now.queue.isNotEmpty()) Txt(t("Queue"), type(18f, 700, true), Modifier.padding(top = 12.dp, bottom = 6.dp))
-        for (n in now.queue.take(40)) key(n.queued, n.at, n.song.key) {
-            Row(Modifier.fillMaxWidth().height(58.dp).tap(0.98f, n.song.title) { order("go", "queued" to n.queued, "at" to n.at) }, verticalAlignment = Alignment.CenterVertically) {
-                Cover(n.song.image, RoundedCornerShape(9.dp), Modifier.size(44.dp), 150)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Txt(n.song.title, type(15f, 600)); Txt(n.song.artist, type(12.8f, 500), Modifier.padding(top = 1.dp)) { it.subtle } }
-                IconButton(Icons.CLOSE, t("Take it out of the queue"), box = 40.dp, icon = 15.dp) { order("take", "queued" to n.queued, "at" to n.at) }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
-}
+fun iconOfDevice(d: Sync.Device?) = if (d == null) Icons.COMPUTER else iconOf(d.system)
