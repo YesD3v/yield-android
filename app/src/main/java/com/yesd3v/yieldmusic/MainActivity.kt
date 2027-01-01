@@ -27,6 +27,8 @@ class MainActivity : ComponentActivity() {
     }
     /** Asks whether Yield may say how far downloads are, once: with the first one, when it's clear what for. */
     private val ask = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    override fun onStart() { super.onStart(); Sync.front(true) }
+    override fun onStop() { super.onStop(); Sync.front(false) }
     override fun onResume() { super.onResume(); here = java.lang.ref.WeakReference(this); Updates.back() }
 
     companion object {

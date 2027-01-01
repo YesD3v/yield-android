@@ -48,7 +48,7 @@ object Carry {
     val KINDS = listOf("liked" to "Liked songs", "playlists" to "Playlists", "saved" to "Saved albums and playlists", "following" to "Artists you follow", "history" to "Plays in your history", "settings" to "Settings and look")
 
     /** The settings that go along. (What isn't here belongs to the phone, or only remembers something.) Lists of one's own grow, the others are replaced. */
-    val TAKEN = listOf("Look", "LookColorMode", "LookColor", "LightMode", "Language", "BackdropTint", "BackdropBrightness", "BackdropMode", "BackdropColor1", "BackdropColor2", "BackdropMotion", "HomeVisual", "PlayingMark", "ThemeId",
+    val TAKEN = listOf("Look", "PlayLook", "LookColorMode", "LookColor", "LightMode", "Language", "BackdropTint", "BackdropBrightness", "BackdropMode", "BackdropColor1", "BackdropColor2", "BackdropMotion", "HomeVisual", "PlayingMark", "ThemeId",
         "AudioQuality", "SameLoudness", "LoudnessLevel", "PauseOnUnplug", "Lossless", "Speed", "Semitones", "PitchFollows", "Reverb", "Room", "Orbit", "OrbitSeconds", "EqEnabled", "EqGains",
         "CinemaLyrics", "TranslateLyrics", "TranslateTo", "LyricsFirst", "CinemaBarHides", "PhoneBarSeconds", "PhoneCover", "LibraryList", "PhoneLibraryOrder", "LibrarySections", "LibrarySectionOrder", "Taste", "HotList",
         "MixDots", "MixDynamic", "MixNames", "ListDots", "ListDynamic", "ListNames", "GenreDots", "GenreIcons", "GenreNames", "GenreDynamic", "ServiceCorner", "DoubleClick", "DownloadLyrics", "ImportCheck", "NewMusic", "NewMusicFrom", "ShowStats")
@@ -116,7 +116,7 @@ object Carry {
     // ---------------------------------------------------------------- taking it over
 
     /** A picture's address, if it's one that works everywhere. */
-    private fun picture(url: String?) = url?.takeIf { it.startsWith("https://") || it.startsWith("http://") || Covers.isDrawn(it) }
+    fun picture(url: String?) = url?.takeIf { it.startsWith("https://") || it.startsWith("http://") || Covers.isDrawn(it) }
     /** Songs as they came. One that was a file over there is looked for like any other, unless that file is here too. */
     fun songs(j: Json) = Track.list(j).filter { it.title.isNotBlank() || it.spotifyId != null }.map { s -> s.copy(image = picture(s.image), localPath = s.localPath?.takeIf { it.startsWith("/") && runCatching { File(it).exists() }.getOrDefault(false) }) }
     /** The songs that aren't there yet come after the ones that are. */

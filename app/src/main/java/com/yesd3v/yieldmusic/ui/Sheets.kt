@@ -65,6 +65,7 @@ fun Sheets() {
     ThemeSheet()
     UpdateSheet()
     BringSheet()
+    RemoteSheet()
 }
 
 /** Speed, pitch, effects and the equalizer, for the player. */

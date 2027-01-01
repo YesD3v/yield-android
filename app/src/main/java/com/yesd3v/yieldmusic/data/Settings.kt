@@ -95,9 +95,11 @@ data class Settings(
     val updatesAuto: Boolean = false, val skippedUpdate: String? = null,
     /** How the internet is reached: "system", "none" or "own"; that one's address; and whether only YouTube goes through it. */ val proxyMode: String = "system", val proxy: String = "", val proxyOnlyYoutube: Boolean = false,
     /** Your own lossless files are played instead of the stream of the same song, and left as they are. */ val lossless: Boolean = false,
+    /** Whether there is a circle behind play: "auto" (not on Liquid Glass), "circle" or "plain". */ val playLook: String = "auto",
     val rest: Map<String, Any?> = emptyMap(),
 ) {
     val halftone get() = look == "halftone"
+    val plainPlay get() = playLook == "plain" || playLook != "circle" && !halftone
 
     val fx get() = Fx(sound.speed.coerceIn(0.5, 2.0), sound.semitones.coerceIn(-12.0, 12.0), sound.pitchFollows, (sound.reverb / 100).coerceIn(0.0, 1.0), when (sound.room) { "room" -> 0; "space" -> 2; else -> 1 },
         sound.orbit, sound.orbitSeconds.coerceIn(3.0, 30.0), sound.eqEnabled, sound.eqGains.map { it.coerceIn(-12.0, 12.0) }, sameLoudness, when (loudnessLevel) { "quiet" -> -19.0; "loud" -> -11.0; else -> -14.0 })
@@ -113,7 +115,7 @@ data class Settings(
             "GenreDots" to genreDots, "GenreIcons" to genreIcons, "GenreNames" to genreNames, "GenreDynamic" to genreDynamic, "ServiceCorner" to serviceCorner, "ThemeId" to themeId, "OwnThemes" to ownThemes.map { it.json() },
             "BackdropMode" to backdropMode, "BackdropColor1" to backdropColor1, "BackdropColor2" to backdropColor2, "BackdropMotion" to backdropMotion, "DoubleClick" to tapSong, "EqOwn" to eqOwn.map { it.json() },
             "OfflineMode" to offlineMode, "DownloadLyrics" to downloadLyrics, "ImportCheck" to importCheck, "CacheLimitMb" to cacheLimitMb, "NewMusic" to newMusic, "NewMusicFrom" to newMusicFrom, "ShowStats" to showStats, "ShowLocal" to showLocal, "UpdatesAuto" to updatesAuto, "SkippedUpdate" to skippedUpdate,
-            "ProxyMode" to proxyMode, "Proxy" to proxy, "ProxyOnlyYoutube" to proxyOnlyYoutube, "Lossless" to lossless))
+            "ProxyMode" to proxyMode, "Proxy" to proxy, "ProxyOnlyYoutube" to proxyOnlyYoutube, "Lossless" to lossless, "PlayLook" to playLook))
     }
 
     companion object {
@@ -137,7 +139,7 @@ data class Settings(
                 b("GenreDots", true), b("GenreIcons", true), b("GenreNames", true), b("GenreDynamic", false), b("ServiceCorner", true), j["ThemeId"].str, j["OwnThemes"].list.map(ColorTheme::read),
                 s("BackdropMode", d.backdropMode), s("BackdropColor1", d.backdropColor1), s("BackdropColor2", d.backdropColor2), b("BackdropMotion", false), s("DoubleClick", d.tapSong), j["EqOwn"].list.map(EqCurve::read),
                 b("OfflineMode", false), b("DownloadLyrics", true), b("ImportCheck", true), j["CacheLimitMb"].int ?: d.cacheLimitMb, b("NewMusic", true), s("NewMusicFrom", d.newMusicFrom), b("ShowStats", false), b("ShowLocal", false), b("UpdatesAuto", false), j["SkippedUpdate"].str,
-                s("ProxyMode", d.proxyMode), s("Proxy", ""), b("ProxyOnlyYoutube", false), b("Lossless", false),
+                s("ProxyMode", d.proxyMode), s("Proxy", ""), b("ProxyOnlyYoutube", false), b("Lossless", false), s("PlayLook", d.playLook),
                 j.map,
             )
         }

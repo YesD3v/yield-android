@@ -36,8 +36,12 @@ object Store {
         }
     }
 
+    /** Hears of everything that's saved (see Sync). */
+    var stirred: ((String) -> Unit)? = null
+
     /** Written soon, off the caller's thread; asked for again before that, it's written once. `value` has to be safe to read from there. */
     fun save(name: String, value: () -> Any?) {
+        stirred?.invoke(name)
         if (waiting.put(name, value) == null) writer.execute { waiting.remove(name)?.let { write(name, it()) } }
     }
 

@@ -258,11 +258,15 @@ private class Known {
 private fun learn(heard: List<Listen>, liked: List<Track>, library: List<Track>, rules: Taste): Known {
     val known = Known()
     val life = rules.by(rules.pace, 75.0, 6.0, 21.0)
+    // How much of each artist is skipped: a skip counts that much against them. (Nearly nothing for the one you hear all day.)
+    val shares = HashMap<String, IntArray>()
+    fun main(l: Listen) = people(songOf(l)).firstOrNull()?.lowercase() ?: ""
+    for (l in heard) shares.getOrPut(main(l)) { IntArray(2) }[if (l.fraction < 0.4 && l.seconds < 30) 0 else 1]++
     for (l in heard) {
         val signal = if (l.fraction >= 0.8) 1.0 else if (l.fraction >= 0.4) 0.5 else if (l.seconds < 30) -0.4 else 0.1
         if (if (signal > 0) rules.usePlays else rules.useSkips) {
             val w = signal * 0.5.pow(daysSince(l.at) / life)
-            known.credit(people(songOf(l)), w)
+            known.credit(people(songOf(l)), if (w < 0) w * 1.6 * (shares[main(l)]?.let { it[0].toDouble() / (it[0] + it[1]) } ?: 1.0) else w)
             known.tracks.merge(l.key, w, Double::plus)
         }
         known.know(songOf(l))

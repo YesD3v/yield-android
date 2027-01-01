@@ -75,6 +75,15 @@ class Seal(key: ByteArray) {
             return Agreed(Seal(derive(all, secret, "first")), Seal(derive(all, secret, "second")), "%03d %03d".format(java.util.Locale.ROOT, n / 1000, n % 1000))
         }
 
+        /** Shows that somebody has this key, without showing it. */
+        fun tag(key: ByteArray, vararg parts: ByteArray) = hmac(key, parts.fold(ByteArray(0)) { a, b -> a + b })
+        /** Two that know each other (they have the key `pair`) agree on new ones for this once. The first seal is for the one that began. */
+        fun agreeAgain(mine: Key, theirs: ByteArray, pair: ByteArray, first: Pair<ByteArray, ByteArray>, second: Pair<ByteArray, ByteArray>): Pair<Seal, Seal> {
+            val secret = mine.with(theirs) + pair
+            val all = sha256("yield sync 1".encodeToByteArray(), first.first, first.second, second.first, second.second)
+            return Seal(derive(all, secret, "first")) to Seal(derive(all, secret, "second"))
+        }
+
         fun text(b: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
         fun bytes(s: String): ByteArray? = runCatching { Base64.getUrlDecoder().decode(s) }.getOrNull()
     }

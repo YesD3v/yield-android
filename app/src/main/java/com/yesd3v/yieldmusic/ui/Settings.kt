@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -78,6 +79,7 @@ private val PARTS = listOf(
     Part("appearance", "Appearance", "Choose the overall appearance of the app.", Icons.PALETTE, 1), Part("covers", "Covers", "How mixes, playlists and genres are drawn.", Icons.PICTURE, 1),
     Part("taste", "Recommendations", "How Yield picks music for you: Home, Explore, mixes, radio and what plays next.", Icons.SPARK, 2), Part("local", "Your files", "Play music you already have on this phone.", Icons.FOLDER, 2),
     Part("import", "Import", "Bring in a playlist, album or song: copy its share link in another app and paste it here.", Icons.LINK, 2),
+    Part("sync", "Device Sync", "Keep your devices alike, and control one from the other.", Icons.PHONE, 3),
     Part("carry", "Your data", "Take your library, history and settings to another device, or keep them in a file.", Icons.CARRY, 3),
     Part("connection", "Connection", "How Yield reaches YouTube and everybody else.", Icons.GLOBE, 3),
     Part("storage", "Storage", "What Yield keeps on this phone.", Icons.STORAGE, 3), Part("about", "About", "Your version, updates, and what Yield is made of.", Icons.ABOUT, 3),
@@ -97,7 +99,7 @@ private val FINDS = listOf(
     Triple("taste", "Familiar or new", "discover fresh known"), Triple("taste", "Hits or deep cuts", "popular famous"), Triple("taste", "Types of music", "genre style more less never"), Triple("taste", "Not interested", "block hide artist song dislike"),
     Triple("taste", "New music", "release follow artists bell"), Triple("taste", "Explicit songs", "swearing clean"), Triple("taste", "AI music", "artificial intelligence generated suno udio label tag gray hide filter block"), Triple("taste", "Smart shuffle", "mix in similar"), Triple("taste", "Keep playing", "autoplay queue radio endless"), Triple("taste", "Charts", "country explore"), Triple("taste", "Sections on Home", "rows hide sections new picks"),
     Triple("local", "Your files", "mp3 flac own music phone device"), Triple("import", "Import", "spotify apple youtube soundcloud deezer amazon link playlist transfer"), Triple("import", "Verify songs after an import", "wrong missing"),
-    Triple("playback", "Lossless", "flac wav hi-res hifi quality bit perfect own files"), Triple("carry", "Send everything to another device", "move transfer sync phone pc computer wifi airdrop localsend new device share data library"), Triple("carry", "Everything as a file", "export import backup restore json data library history playlists liked songs save"), Triple("connection", "Proxy", "socks5 http network internet youtube blocked country through address port password"), Triple("connection", "With a VPN", "warp cloudflare one split tunneling sign in network blocked"),
+    Triple("playback", "Lossless", "flac wav hi-res hifi quality bit perfect own files"), Triple("sync", "Device Sync", "library remote control appearance synchronize phone pc devices automatic"), Triple("carry", "Send everything to another device", "move transfer sync phone pc computer wifi airdrop localsend new device share data library"), Triple("carry", "Everything as a file", "export import backup restore json data library history playlists liked songs save"), Triple("connection", "Proxy", "socks5 http network internet youtube blocked country through address port password"), Triple("connection", "With a VPN", "warp cloudflare one split tunneling sign in network blocked"),
     Triple("storage", "Offline mode", "no internet flight"), Triple("storage", "Downloads", "offline remove lyrics"), Triple("storage", "Song cache", "disk space limit clear"), Triple("about", "Updates", "update newer version check automatic download"), Triple("about", "Stats for nerds", "codec bitrate info"), Triple("about", "License", "third party notices website version"),
 )
 
@@ -126,6 +128,7 @@ fun SettingsPage(page: String) {
             "taste" -> taste()
             "local" -> item { LocalPage() }
             "import" -> item { ImportPage() }
+            "sync" -> item { SyncPage() }
             "carry" -> item { CarryPage() }
             "connection" -> item { ConnectionPage() }
             "storage" -> item { StoragePage() }
@@ -351,14 +354,23 @@ private fun LazyListScope.taste() {
             if (who.isEmpty()) Words(t("You don't follow anyone yet. The bell on an artist's page does it")) else Chips(who.map { Triple(it.name, "", false) }, true) { Releases.unfollow(who[it].id) }
         }
     }
+    item(key = "skipped") {
+        var n by remember { mutableIntStateOf(0) }
+        val all = remember(n, Yield.heard, Yield.set.taste.again) { com.yesd3v.yieldmusic.data.Habits.now.list }
+        LaunchedEffect(Yield.set.taste.again) { kotlinx.coroutines.delay(400); n++ }
+        if (all.isNotEmpty()) Group("Skipped too often") {
+            Words(t("Yield doesn't pick these for now, because you keep skipping them. Tap one to give it another chance"))
+            Chips(all.take(40).map { Triple(it.second, it.third, false) }, true) { Yield.anotherChance(all[it].first) }
+        }
+    }
     item(key = "from") {
         val s = Yield.set.taste
         Group("Recommendations are based on") {
             SwitchRow(Icons.PLAY, "Songs you play", "A whole song counts more than half of one", s.usePlays) { set { copy(usePlays = it) } }
-            SwitchRow(Icons.NEXT, "Songs you skip", "Skipping one early counts against its artist", s.useSkips) { set { copy(useSkips = it) } }
+            SwitchRow(Icons.NEXT, "Songs you skip", "A song you skip again and again isn't picked anymore. An artist only counts less if you skip most of their songs", s.useSkips) { set { copy(useSkips = it) } }
             SwitchRow(Icons.HEART, "Liked Songs", "", s.useLiked) { set { copy(useLiked = it) } }
             SwitchRow(Icons.PLAYLIST, "Your playlists", "", s.usePlaylists) { set { copy(usePlaylists = it) } }
-            SureRow(Icons.HISTORY, "Listening history", "Kept on this phone only. It also keeps shuffle fresh", "Clear", "Forget it all?") { val old = Yield.heard; Yield.heard = emptyList(); Store.save("listening.json") { emptyList<Any>() }; Yield.offer(t("Listening history cleared. Tap to undo")) { Yield.heard = old; Store.save("listening.json") { old.map { it.json() } } } }
+            SureRow(Icons.HISTORY, "Listening history", "Kept on this phone only. It also keeps shuffle fresh", "Clear", "Forget it all?") { val old = Yield.heard; Yield.heard = emptyList(); Store.save("listening.json") { emptyList<Any>() }; val was = com.yesd3v.yieldmusic.Sync.clear(Store.now()); Yield.learnHabits(); Yield.offer(t("Listening history cleared. Tap to undo")) { Yield.heard = old; Store.save("listening.json") { old.map { it.json() } }; com.yesd3v.yieldmusic.Sync.clear(was); Yield.learnHabits() } }
         }
     }
     item(key = "home") {

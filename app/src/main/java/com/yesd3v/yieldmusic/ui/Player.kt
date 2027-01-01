@@ -351,7 +351,7 @@ private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () ->
                 if (there || Sheet.mode != 1) {
                     Small(if (Play.smart) Icons.BOLT else Icons.SHUFFLE, t(if (Play.smart) "Smart shuffle" else "Shuffle"), Play.shuffle) { Play.toggleShuffle() }
                     Box(Modifier.size(64.dp).tap(0.82f, t("Previous")) { Play.previous() }, Alignment.Center) { Ico(Icons.PREVIOUS, 34.dp) }
-                    Box(Modifier.size(74.dp).tap(0.9f, t(if (Play.playing) "Pause" else "Play")) { Play.toggle() }.drawBehind { drawCircle(colors.p.play) }, Alignment.Center) { if (Play.busy) Spinner(32.dp) { it.onAccent } else PlayPause(Play.playing, 36.dp) { it.onAccent } }
+                    Box(Modifier.size(74.dp).tap(0.9f, t(if (Play.playing) "Pause" else "Play")) { Play.toggle() }.drawBehind { if (!Yield.set.plainPlay) drawCircle(colors.p.play) }, Alignment.Center) { if (Play.busy) Spinner(32.dp) { if (Yield.set.plainPlay) it.text else it.onAccent } else PlayPause(Play.playing, if (Yield.set.plainPlay) 46.dp else 36.dp) { if (Yield.set.plainPlay) it.text else it.onAccent } }
                     Box(Modifier.size(64.dp).tap(0.82f, t("Next")) { Play.skip(true) }, Alignment.Center) { Ico(Icons.NEXT, 34.dp) }
                     Small(if (Play.repeat == Repeat.One) Icons.REPEAT_ONE else Icons.REPEAT, t("Repeat"), Play.repeat != Repeat.Off) { Play.cycleRepeat() }
                 }
@@ -368,6 +368,7 @@ private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () ->
                     Small(Icons.LYRICS, t("Lyrics"), Sheet.mode == 1) { Sheet.mode = if (Sheet.mode == 1) 0 else 1 }
                     Small(Icons.EQUALIZER, t("Speed and effects"), Sheet.sound) { Sheet.sound = true }
                     Small(Icons.OUTPUT, t("Speakers and headphones"), false) { pickOutput(context) }
+                    if (com.yesd3v.yieldmusic.Sync.devices.any { it.remote.on }) { var where by remember { mutableStateOf<Rect?>(null) }; Small(Icons.COMPUTER, t("Devices"), com.yesd3v.yieldmusic.Sync.players.isNotEmpty(), { where = it }) { openDevices(where) } }
                     var at by remember { mutableStateOf<Rect?>(null) }
                     Small(Icons.MOON, t("Sleep timer"), Play.sleepAt != null || Play.sleepAfter, { at = it }) { sleepMenu(at) }
                     Small(Icons.QUEUE, t("Queue"), Sheet.mode == 2) { Sheet.mode = if (Sheet.mode == 2) 0 else 2 }

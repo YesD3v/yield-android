@@ -85,7 +85,7 @@ private fun HomeTop() {
     Column {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(start = Side, end = 16.dp)) {
             // As big as fits next to the two buttons.
-            val room = with(LocalDensity.current) { (maxWidth - 112.dp).toPx() }
+            val room = with(LocalDensity.current) { (maxWidth - if (com.yesd3v.yieldmusic.Sync.players.isNotEmpty()) 164.dp else 112.dp).toPx() }
             val size = remember(my, mix, room) { val w = m.measure("$my $mix", type(60f, 700, true, 1.3f, 1.1f), softWrap = false).size.width; (60f * room / w).coerceAtMost(60f) }
             val style = type(size, 700, true, 1.3f, 1.1f)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -93,6 +93,7 @@ private fun HomeTop() {
                 Txt(mix, style, Modifier.weight(1f)) { it.accent }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassButton(Icons.ROUND, t("Get new picks"), busy = Yield.homeBusy) { if (Yield.cutOff) Yield.tell(t("No internet")) else Yield.buildHome(Random.nextLong()) }
+                    if (com.yesd3v.yieldmusic.Sync.players.isNotEmpty()) GlassButton(Icons.COMPUTER, t("Devices")) { openDevices() }
                     GlassButton(Icons.SETTINGS, t("Settings")) { Yield.go(View.Setting("")) }
                 }
             }

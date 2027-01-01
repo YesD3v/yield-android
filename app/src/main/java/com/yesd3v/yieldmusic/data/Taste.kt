@@ -96,6 +96,8 @@ object Not {
     ) {
         fun same(o: Entry) = kind == o.kind && key.equals(o.key, true)
         val shown get() = if (kind == What.Style) t(name) else name
+        /** What it's called when devices tell each other. */
+        val called get() = "${kind.ordinal}|${key.lowercase()}"
         fun json() = obj("Kind" to kind.ordinal, "Key" to key, "Name" to name, "Detail" to detail, "Id" to id, "AtUtc" to at)
     }
 
@@ -196,6 +198,11 @@ object Not {
     fun json() = obj("Entries" to entries.map { it.json() }, "Songs" to old.toList())
     /** What somebody turned down on another device of theirs is turned down here, too. */
     fun bring(j: Json) { val (e, s) = read(j); change(entries + e.filter { x -> x.key.isNotEmpty() && entries.none { it.same(x) } }, old + s) }
+    /** One thing that was turned down on another device, or allowed again. */
+    fun one(called: String, j: Json) {
+        val new = if (j.isNull) null else read(Json(obj("Entries" to listOf(j.v)))).first.firstOrNull()?.takeIf { it.called == called }
+        change(listOfNotNull(new) + entries.filter { it.called != called })
+    }
     /** Only that, and nothing else. */
     fun put(j: Json) { val (e, s) = read(j); change(e, s) }
 
@@ -240,6 +247,8 @@ data class Taste(
     val keepPlaying: Boolean = true, val freshShuffle: Boolean = true, val smartShuffle: Boolean = true, val smartEvery: Int = 2,
     /** What's made with AI: kept out of what Yield finds, marked in the library, and the ones of artists on a list as well. */
     val aiHide: Boolean = true, val aiTag: Boolean = true, val aiList: Boolean = false,
+    /** Songs and artists that were skipped too often and got another chance, and when. */
+    val again: Map<String, String> = emptyMap(),
 ) {
     /** The part of a mix that's new to you: 40% as it comes. */
     val share get() = if (fresh <= 50) fresh / 50 * 0.4 else 0.4 + (fresh - 50) / 50 * 0.6
@@ -252,15 +261,15 @@ data class Taste(
         return Math.pow(1 / (1 + 0.35 * rank), bend)
     }
     fun fame(listeners: Long) = if (depth == 50.0 || listeners <= 0) 1.0 else Math.pow(listeners / 2e6, (50 - depth) / 50 * 0.35).coerceIn(0.15, 6.0)
-    fun allows(s: Track) = (explicit || s.explicit != true) && !Not.rules.song(s) && !Ai.hides(s)
+    fun allows(s: Track) = (explicit || s.explicit != true) && !Not.rules.song(s) && !Ai.hides(s) && !(useSkips && Habits.now.out(s))
     /** More, less or as usual of an artist, by the type of music they make; 0 if that or the artist was turned down. */
-    fun weight(artist: String): Double = if (Not.rules.artist(artist)) 0.0 else when (Styles.of(artist)?.let { styles[it] }) { "more" -> 3.0; "less" -> 0.3; else -> 1.0 }
+    fun weight(artist: String): Double = if (Not.rules.artist(artist)) 0.0 else (if (useSkips) Habits.now.artist(artist) else 1.0) * when (Styles.of(artist)?.let { styles[it] }) { "more" -> 3.0; "less" -> 0.3; else -> 1.0 }
     /** Only then do the artists' types of music have to be known. */
     val byStyle get() = styles.isNotEmpty() || Not.rules.hasStyles
 
     fun json() = obj("Fresh" to fresh, "Depth" to depth, "Reach" to reach, "Repeats" to repeats, "Pace" to pace, "Explicit" to explicit, "MixLength" to mixLength, "UsePlays" to usePlays,
         "UseSkips" to useSkips, "UseLiked" to useLiked, "UsePlaylists" to usePlaylists, "Styles" to styles, "HiddenRows" to hiddenRows, "NewPicks" to newPicks, "Charts" to charts,
-        "KeepPlaying" to keepPlaying, "FreshShuffle" to freshShuffle, "SmartShuffle" to smartShuffle, "SmartEvery" to smartEvery, "AiHide" to aiHide, "AiTag" to aiTag, "AiList" to aiList)
+        "KeepPlaying" to keepPlaying, "FreshShuffle" to freshShuffle, "SmartShuffle" to smartShuffle, "SmartEvery" to smartEvery, "AiHide" to aiHide, "AiTag" to aiTag, "AiList" to aiList, "Again" to again)
 
     companion object {
         fun read(j: Json): Taste {
@@ -268,7 +277,8 @@ data class Taste(
             return Taste(j["Fresh"].num ?: d.fresh, j["Depth"].num ?: d.depth, j["Reach"].str ?: d.reach, j["Repeats"].str ?: d.repeats, j["Pace"].str ?: d.pace, j["Explicit"].bool ?: true,
                 j["MixLength"].int ?: d.mixLength, j["UsePlays"].bool ?: true, j["UseSkips"].bool ?: true, j["UseLiked"].bool ?: true, j["UsePlaylists"].bool ?: true,
                 j["Styles"].map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(), j["HiddenRows"].list.mapNotNull { it.str }, j["NewPicks"].str ?: d.newPicks, j["Charts"].str ?: "",
-                j["KeepPlaying"].bool ?: true, j["FreshShuffle"].bool ?: true, j["SmartShuffle"].bool ?: true, j["SmartEvery"].int ?: 2, j["AiHide"].bool ?: true, j["AiTag"].bool ?: true, j["AiList"].bool ?: false)
+                j["KeepPlaying"].bool ?: true, j["FreshShuffle"].bool ?: true, j["SmartShuffle"].bool ?: true, j["SmartEvery"].int ?: 2, j["AiHide"].bool ?: true, j["AiTag"].bool ?: true, j["AiList"].bool ?: false,
+                j["Again"].map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap())
         }
     }
 }

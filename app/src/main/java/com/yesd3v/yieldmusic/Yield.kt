@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.yesd3v.yieldmusic.data.Habits
 import com.yesd3v.yieldmusic.data.*
 import com.yesd3v.yieldmusic.data.Collection
 import com.yesd3v.yieldmusic.look.Icon
@@ -213,6 +214,8 @@ object Yield {
             faces = photos
             Releases.open()
             ready = true
+            learnHabits()
+            Sync.start()
             Downloads.wake()
             Updates.open()
             if (!home.isToday || home.sections.isEmpty()) buildHome()
@@ -257,6 +260,7 @@ object Yield {
 
     private fun network(on: Boolean) {
         Net.lost = !on
+        Sync.lookAgain()
         if (lost == !on) return
         lost = !on
         if (on) { missed(); Yt.wake() }
@@ -433,6 +437,19 @@ object Yield {
             saveImported()
             Store.save("listening.json") { heard.map { it.json() } }
         }
+    /** Pages with something from the library are filled again. */
+    fun shelves() { for (s in stacks.values) s.filter { it.view == View.Liked || it.view is View.Mine || it.view is View.Kept }.forEach(::load) }
+    /** Something was listened to, or allowed again. What's now left out goes from what Yield put in the queue, too. */
+    fun learnHabits() {
+        val (h, l, r) = Triple(heard, liked, set.taste)
+        work({ if (r.useSkips) Habits.learn(h, l, r.again) else Habits() }) { g ->
+            val new = g.getOrNull() ?: return@work
+            val more = new.more(Habits.now)
+            Habits.now = new
+            if (more) Play.dropTurnedDown(Not.rules)
+        }
+    }
+    fun anotherChance(key: String) { change { copy(taste = taste.copy(again = taste.again + (key to Store.now()))) }; learnHabits() }
     /** What was worked out from the library is worked out again. */
     fun libraryIsNew() {
         for (s in stacks.values) s.filter { it.view == View.Liked || it.view is View.Mine || it.view is View.Kept }.forEach(::load)
@@ -1121,7 +1138,7 @@ object Yield {
         add(Item.More(Icons.ADD, t("Add to playlist")) { playlistChoices(listOf(s)) })
         add(Item.Line)
         add(Item.Do(Icons.PLAY_NEXT, t("Play next")) { Play.queue(listOf(s), true) })
-        add(Item.Do(Icons.PLAY_LAST, t("Add to queue")) { Play.queue(listOf(s), false) })
+        add(Sync.queueItems(listOf(s)))
         add(Item.Do(Icons.SPARK, t("Start radio")) { Play.radio(s) })
         add(Item.Line)
         if (s.album.isNotEmpty() && s.album != "YouTube") add(Item.Do(Icons.ALBUM, t("Go to album"), s.album) { openAlbum(s) })
@@ -1152,7 +1169,7 @@ object Yield {
         add(Item.More(Icons.ADD, t("Add to playlist")) { playlistChoices(songs) })
         add(Item.Line)
         add(Item.Do(Icons.PLAY_NEXT, t("Play next")) { Play.queue(songs, true) })
-        add(Item.Do(Icons.PLAY_LAST, t("Add to queue")) { Play.queue(songs, false) })
+        add(Sync.queueItems(songs))
         add(Item.Do(Icons.SHUFFLE, t("Add to queue, shuffled")) { Play.queue(songs.shuffled(), false) })
         add(Item.Line)
         addAll(Downloads.items(songs, name))

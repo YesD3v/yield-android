@@ -61,13 +61,16 @@ object Nearby {
     }
 
     /** Where it calls and listens: this device's own addresses, each with where a call to everybody there goes. `any`: nobody else can get in, for tests on one PC. */
-    class Around(val homes: List<Pair<InetAddress, List<InetSocketAddress>>>, val port: Int = PORT, val any: InetAddress = InetAddress.getByAddress(ByteArray(4))) {
+    class Around(val homes: List<Pair<InetAddress, List<InetSocketAddress>>>, val port: Int = PORT, val any: InetAddress = InetAddress.getByAddress(ByteArray(4)),
+        /** What it's about: "yield-data" hands something over, "yield-attach" makes two devices know each other. And who calls, so nobody finds themself when they look and wait at once. */ val word: String = "yield-data", val from: String = "") {
         companion object {
-            fun real() = Around(runCatching {
+            /** For devices that are attached, or want to be. */
+            fun attached(me: String) = real(Wire.PORT).let { Around(it.homes, Wire.PORT, it.any, "yield-attach", me) }
+            fun real(port: Int = PORT) = Around(runCatching {
                 NetworkInterface.getNetworkInterfaces().toList().filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }.flatMap { it.interfaceAddresses }
                     // (Mobile networks have nobody to call to.)
-                    .filter { it.address is Inet4Address && it.broadcast != null }.map { it.address to listOf(InetSocketAddress("255.255.255.255", PORT), InetSocketAddress(it.broadcast, PORT)) }
-            }.getOrDefault(emptyList()))
+                    .filter { it.address is Inet4Address && it.broadcast != null }.map { it.address to listOf(InetSocketAddress("255.255.255.255", port), InetSocketAddress(it.broadcast, port)) }
+            }.getOrDefault(emptyList()), port)
             fun here(port: Int, other: Int) = InetAddress.getByName("127.0.0.1").let { Around(listOf(it to listOf(InetSocketAddress(it, other))), port, it) }
         }
     }
@@ -78,10 +81,11 @@ object Nearby {
     fun plain(name: String) = name.filter { !it.isISOControl() && it !in '\u200B'..'\u200F' && it !in '\u202A'..'\u202E' && it !in '\u2060'..'\u2069' }.take(40).trim().ifEmpty { "?" }
     private fun who(j: Json) = Who(plain(j["name"].str ?: ""), (j["system"].str ?: "").filter { it in 'a'..'z' || it in '0'..'9' }.take(12))
 
-    private class Finder(around: Around, val me: Who, val sends: Boolean, val port: Int) {
+    private class Finder(val around: Around, val me: Who, val sends: Boolean, val port: Int) {
         val id = Seal.text(Seal.random(9))
         /** Everybody's calls come in at the door. The answers to a call come back to where it was called from. */
-        private val door = open(around.any, around.port)
+        // (When this device looks and waits at once, the one that waits needs the door. For the other one the answers are enough.)
+        private val door = if (sends && around.from.isNotEmpty()) null else open(around.any, around.port)
         private val calls = around.homes.mapNotNull { (home, to) -> open(home, 0)?.let { it to to } }
         private val seen = LinkedHashMap<String, Pair<Device, Long>>()
         private var last = 0L
@@ -94,7 +98,7 @@ object Nearby {
 
         /** `answer`: to somebody who called; that isn't answered again. `call`: that one should connect here itself. */
         private fun text(answer: Boolean, call: String?): ByteBuffer {
-            val o = linkedMapOf<String, Any?>("yield-data" to 1, "id" to id, "name" to me.name, "system" to me.system, "role" to if (sends) "send" else "receive", "port" to port)
+            val o = linkedMapOf<String, Any?>(around.word to 1, "from" to around.from, "id" to id, "name" to me.name, "system" to me.system, "role" to if (sends) "send" else "receive", "port" to port)
             if (answer) o["answer"] = true
             if (call != null) o["call"] = call
             return ByteBuffer.wrap(Json.write(o).encodeToByteArray())
@@ -112,10 +116,11 @@ object Nearby {
             for (s in listOfNotNull(door) + calls.map { it.first }) for (n in 0 until 64) {
                 room.clear()
                 val from = runCatching { s.receive(room) }.getOrNull() as? InetSocketAddress ?: break
-                val j = runCatching { Json.parse(room.array().copyOf(room.position())) }.getOrNull()?.takeIf { it["yield-data"].num != null } ?: continue
+                val j = runCatching { Json.parse(room.array().copyOf(room.position())) }.getOrNull()?.takeIf { it[around.word].num != null } ?: continue
                 val other = j["id"].str?.takeIf { it.isNotEmpty() && it.length <= 32 && it != id } ?: continue
                 val at = InetSocketAddress(from.address, j["port"].int?.takeIf { it in 1..65535 } ?: continue)
                 if ((j["role"].str ?: continue) == "send" == sends) continue // somebody who wants the same
+                if (around.from.isNotEmpty() && j["from"].str == around.from) continue
                 if (j["answer"].bool != true) runCatching { s.send(text(true, wanted), from) }
                 if (!sends && j["call"].str == id) call = at
                 val d = Device(who(j), other, at)
@@ -182,7 +187,7 @@ object Nearby {
 
     /** Looks for devices that wait, and sends the package to the one that's picked. `about` is what's in it. */
     fun send(around: Around, me: Who, about: Map<String, Any?>, pack: ByteArray, tell: (Event) -> Unit) = Talk().also { t ->
-        run(t, tell) { val (s, to) = reach(around, me, t, tell); s.use { handOver(Line(s, t), t, me, to, about, pack, tell) }; Event.Sent }
+        run(t, tell) { val (s, to) = reach(around, me, t, tell); s.use { handOver(Line(s, t), around.word, t, me, to, about, pack, tell) }; Event.Sent }
     }
 
     /** Finds them, waits for one to be picked, and gets to it: by connecting there, or by having it connect here. */
@@ -211,12 +216,12 @@ object Nearby {
         @Suppress("UNREACHABLE_CODE") throw Broke(Why.Gone)
     }
 
-    private fun handOver(line: Line, talk: Talk, me: Who, to: Who, about: Map<String, Any?>, pack: ByteArray, tell: (Event) -> Unit) {
+    private fun handOver(line: Line, word: String, talk: Talk, me: Who, to: Who, about: Map<String, Any?>, pack: ByteArray, tell: (Event) -> Unit) {
         val key = Seal.Key()
         val (public, nonce) = key.public to Seal.random(16)
-        line.say("yield-data" to 1, "name" to me.name, "system" to me.system, "promise" to Seal.text(Seal.promise(public, nonce)))
+        line.say(word to 1, "name" to me.name, "system" to me.system, "promise" to Seal.text(Seal.promise(public, nonce)))
         val j = line.hear()
-        if (j["yield-data"].int != 1) throw Broke(Why.Other)
+        if (j[word].int != 1) throw Broke(Why.Other)
         val (theirs, their) = j.key("key") to j.key("nonce")
         line.say("key" to Seal.text(public), "nonce" to Seal.text(nonce))
         val a = try { Seal.agree(key, theirs, public to nonce, theirs to their) } catch (e: Exception) { throw Broke(Why.Other) }
@@ -252,7 +257,7 @@ object Nearby {
                             called = call to now
                             s = Socket().let { x -> try { x.connect(call, 3000); x } catch (e: IOException) { x.close(); null } }
                         }
-                        if (s != null) { val got = s.use { take(Line(s, t), t, me, tell) }; if (got != null) return@run Event.Got(got) }
+                        if (s != null) { val got = s.use { take(Line(s, t), around.word, t, me, tell) }; if (got != null) return@run Event.Got(got) }
                     }
                     null
                 } finally { finder.close() }
@@ -261,7 +266,7 @@ object Nearby {
     }
 
     /** null: it came to nothing before anybody was asked, or the answer was no. */
-    private fun take(line: Line, talk: Talk, me: Who, tell: (Event) -> Unit): ByteArray? {
+    private fun take(line: Line, word: String, talk: Talk, me: Who, tell: (Event) -> Unit): ByteArray? {
         val from: Who
         val a: Seal.Agreed
         val size: Int
@@ -272,8 +277,8 @@ object Nearby {
             from = who(j)
             val key = Seal.Key()
             val (public, nonce) = key.public to Seal.random(16)
-            line.say("yield-data" to 1, "name" to me.name, "system" to me.system, "key" to Seal.text(public), "nonce" to Seal.text(nonce))
-            if (j["yield-data"].int != 1) return null // (a newer one: it's been told which one this is)
+            line.say(word to 1, "name" to me.name, "system" to me.system, "key" to Seal.text(public), "nonce" to Seal.text(nonce))
+            if (j[word].int != 1) return null // (a newer one: it's been told which one this is)
             val k = line.hear()
             val (theirs, their) = k.key("key") to k.key("nonce")
             if (!java.security.MessageDigest.isEqual(Seal.promise(theirs, their), promise)) return null // that's not the key it said it would be

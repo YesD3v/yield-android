@@ -181,6 +181,7 @@ fun AppearancePage() {
         Group {
             ChoiceRow(Icons.SUN, "Dark or light", "The player stays dark", s.lightMode, listOf("dark" to "Dark", "light" to "Light", "windows" to "Same as the system")) { Yield.change { copy(lightMode = it) } }
             ChoiceRow(Icons.TUNE, "Visualizer on Home", "Moves with what plays, in your color", s.homeVisual, listOf("wave" to "Waves", "bars" to "Bars", "dots" to "Dots")) { Yield.change { copy(homeVisual = it) } }
+            ChoiceRow(Icons.PLAY, "Play button", if (s.playLook == "auto") "Automatic has a circle on Halftone, and none on Liquid Glass" else "", s.playLook, listOf("auto" to "Automatic", "circle" to "Circle", "plain" to "No circle")) { Yield.change { copy(playLook = it) } }
             ChoiceRow(Icons.VOLUME, "Playing indicator", "In lists and in the queue", s.playingMark, listOf("wave" to "Waveform", "bars" to "Bars", "speaker" to "Speaker")) { Yield.change { copy(playingMark = it) } }
             SlideRow(Icons.PICTURE, "Cover in the player", "How much of the room it takes", s.coverSize, 50.0, 100.0, 5.0, { "${it.toInt()}%" }) { v -> Yield.change { copy(coverSize = v) } }
         }

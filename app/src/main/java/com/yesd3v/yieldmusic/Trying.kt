@@ -66,6 +66,7 @@ object Trying {
                 android.util.Log.i("Yield", "home: day ${Yield.home.day}, rows ${Yield.home.sections.map { it.title to it.items.size }}, hidden ${Yield.set.taste.hiddenRows}, busy ${Yield.homeBusy}, ready ${Yield.ready}, cut off ${Yield.cutOff}; ${Yield.set.taste}")
                 if (v == "new") Yield.buildHome(kotlin.random.Random.nextLong())
             }
+            "sync" -> Sync.pretend(v)
             "say" -> Yield.done(v)
             "work" -> Yield.working(v)
             "fail" -> Yield.fail(v)

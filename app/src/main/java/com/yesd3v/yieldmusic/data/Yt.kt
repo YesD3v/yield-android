@@ -461,6 +461,12 @@ object Yt {
     fun known(t: Track): String? = picked[t.key] ?: t.youtubeId?.takeIf { t.spotifyId == null } ?: matches[t.key]
 
     /** Another upload for a song, picked by hand. */
+    /** One that was picked on another device, or isn't any more. */
+    fun takePick(key: String, video: String?) {
+        if (video != null && video.matches(Regex("[A-Za-z0-9_-]{1,20}"))) picked[key] = video else picked.remove(key)
+        Store.save("picked.json") { picked.toMap() }
+    }
+
     fun choose(key: String, video: String) {
         picked[key] = video
         Store.save("picked.json") { picked.toMap() }

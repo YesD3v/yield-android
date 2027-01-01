@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.yesd3v.yieldmusic.Sync
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.*
 import kotlinx.coroutines.Job
@@ -207,7 +208,7 @@ object Play : Engine.Listener {
 
     // ---------------------------------------------------------------- the queue
 
-    private fun changed() { version++; saveSoon(); next() }
+    private fun changed() { version++; saveSoon(); next(); Sync.shown() }
 
     class Coming(val song: Track, val queued: Boolean, val at: Int)
     /** What's coming: first what you queued, then the list. */
@@ -273,7 +274,7 @@ object Play : Engine.Listener {
         val (now, n) = at to order.size + queued.size
         queued.removeAll(Ai::hides)
         order = ArrayList(order.filterIndexed { p, i ->
-            val stays = p == now || !Ai.hides(list[i]) && (p < now || i < pickedFrom && !isPick(list[i]) || !r.song(list[i]))
+            val stays = p == now || !Ai.hides(list[i]) && (p < now || i < pickedFrom && !isPick(list[i]) || !r.song(list[i]) && !(Yield.set.taste.useSkips && com.yesd3v.yieldmusic.data.Habits.now.out(list[i])))
             if (!stays && p < now) at--
             stays
         })
@@ -401,6 +402,7 @@ object Play : Engine.Listener {
         if (!loaded || !Engine.ready) resumeAt = to.coerceAtLeast(0.0) else Engine.player.seekTo((to * 1000).toLong().coerceAtLeast(0))
         jumps++
         saveSoon()
+        Sync.shown()
     }
 
     fun radio(s: Track) {
@@ -544,6 +546,8 @@ object Play : Engine.Listener {
         Yield.heard = (listOf(Listen(s.key, s.spotifyId, s.title, s.artist, Links.cover(s), Store.now(), part, Math.round(p).toDouble())) + Yield.heard).take(2000)
         Store.save("listening.json") { Yield.heard.map { it.json() } }
         Stats.add(s, p, part)
+        Yield.heard.firstOrNull()?.let(Sync::played)
+        Yield.learnHabits()
     }
 
     /** Where the song is, is remembered every few seconds, so it goes on from there whatever happens. */
@@ -586,7 +590,7 @@ object Play : Engine.Listener {
     }
 
     /** The lock screen shows what changed. */
-    fun shown() { PlaybackService.refresh() }
+    fun shown() { PlaybackService.refresh(); Sync.shown() }
 }
 
 /** How much was listened to. */
@@ -616,6 +620,18 @@ object Stats {
         save()
     }
     private fun save() { val now = json(); Store.save("listening-stats.json") { now } }
+    /** Songs that were heard on another device. `count`: their time isn't in here yet. */
+    fun heard(all: List<Listen>, count: Boolean) {
+        open()
+        for (l in all) { if (count) seconds += l.seconds.coerceIn(0.0, 86_400.0); if (l.seconds >= 30 || l.fraction >= 0.5) { if (count) plays++; songs += l.key } }
+        save()
+    }
+    fun atLeast(seconds: Double, plays: Long, since: String) {
+        open()
+        this.seconds = maxOf(this.seconds, seconds); this.plays = maxOf(this.plays, plays)
+        if (since.length >= 10 && (this.since.isEmpty() || since < this.since)) this.since = since
+        save()
+    }
     fun json(): Map<String, Any?> { open(); return obj("Since" to since, "Seconds" to seconds, "Plays" to plays, "Songs" to songs.toList()) }
     /** What was heard on another device. (The larger of the two: the same can come twice.) */
     fun bring(j: Json) {
