@@ -430,8 +430,8 @@ fun Small(i: Icon, label: String, on: Boolean, at: ((Rect) -> Unit)? = null, wid
 fun sleepMenu(at: Rect?) {
     Yield.menu = Yield.Menu(buildList {
         for (n in listOf(5, 15, 30, 45, 60, 90)) add(Item.Do(if (Play.sleepAt?.let { abs((it - System.currentTimeMillis()) / 60_000f - n) < 0.6f } == true) Icons.CHECK else Icons.CLOCK, tf("{0} minutes", n)) { Play.sleepAfter = false; Play.sleep(n); Yield.done(tf("Pauses in {0} minutes", n)) })
-        add(Item.Do(if (Play.sleepAfter) Icons.CHECK else Icons.NOTE, t("When this song ends")) { Play.sleep(null); Play.sleepAfter = true; Yield.done(t("Pauses when this song ends")) })
-        if (Play.sleepAt != null || Play.sleepAfter) { add(Item.Line); add(Item.Do(Icons.CLOSE, t("Turn it off"), Play.sleepAt?.let { tf("{0} min left", ((it - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)) } ?: "") { Play.sleepAfter = false; Play.sleep(null) }) }
+        add(Item.Do(if (Play.sleepAfter) Icons.CHECK else Icons.NOTE, t("When this song ends")) { Play.sleep(null); Play.sleepAfter = true; Play.refreshCrossfade(); Yield.done(t("Pauses when this song ends")) })
+        if (Play.sleepAt != null || Play.sleepAfter) { add(Item.Line); add(Item.Do(Icons.CLOSE, t("Turn it off"), Play.sleepAt?.let { tf("{0} min left", ((it - System.currentTimeMillis()) / 60_000 + 1).coerceAtLeast(1)) } ?: "") { Play.sleepAfter = false; Play.sleep(null); Play.refreshCrossfade() }) }
     }, at = at)
 }
 

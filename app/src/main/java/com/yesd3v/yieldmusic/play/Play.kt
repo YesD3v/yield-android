@@ -200,19 +200,39 @@ object Play : Engine.Listener {
         if (endsHere()) findMore()
     }
 
-    /** What comes after this one is handed to the player, so it starts without a gap; its download starts a little later. */
+    /** Whether two tracks belong to the same album (skip crossfade on sequential album playback). */
+    private fun sameAlbum(a: Track, b: Track): Boolean {
+        if (a.albumId != null && a.albumId == b.albumId) return true
+        val name = a.album
+        return name.isNotEmpty() && name != "YouTube" && name.equals(b.album, ignoreCase = true) && a.primaryArtist.equals(b.primaryArtist, ignoreCase = true)
+    }
+
+    /** What comes after this one is handed to the player, so it starts without a gap or fades in. */
     private fun next() {
         if (!Engine.ready || !loaded) return
         val n = peek()
         val c = current
+        val fade = Yield.set.crossfade
+        val canFade = fade > 0.0 && repeat != Repeat.One && !sleepAfter && c != null && n != null &&
+            (shuffle || !sameAlbum(c, n)) && (c.duration <= 0.0 || c.duration >= fade * 2.0)
         Yield.scope
         nextJob?.cancel()
-        if (n != null) Yt.warm(n)
+        if (n != null) Yt.warm(n, whole = canFade)
         nextJob = Yield.later(1200) {
-            if (repeat == Repeat.One) Engine.next(c) else Engine.next(peek())
+            if (canFade) Engine.prepareFade(n, fade, fxFor(n), lufsFor(n))
+            else {
+                Engine.cancelFade()
+                if (repeat == Repeat.One) Engine.next(c) else Engine.next(peek())
+            }
             (coming(4).map { it.song }.asReversed() + listOfNotNull(c)).forEach { Ai.look(it, false) }
             Yield.work({ Yt.nowPlaying(listOfNotNull(c, n).mapNotNull(Yt::known)); c?.let { s -> Yt.known(s)?.takeIf { s.localPath == null }?.let { Cache.remember(it, s) } } }) {}
         }
+    }
+
+    fun refreshCrossfade() {
+        if (!Engine.ready || !loaded) return
+        if (Yield.set.crossfade <= 0.0) Engine.cancelFade(keepGapless = true)
+        next()
     }
     private var nextJob: Job? = null
 
@@ -396,7 +416,9 @@ object Play : Engine.Listener {
         Yt.knock()
         if (!loaded || !Engine.ready || Engine.player.mediaItemCount == 0 || Engine.player.playerError != null) return start(c, resumeAt, false)
         wake()
-        Engine.player.playWhenReady = !Engine.player.playWhenReady
+        val play = !Engine.player.playWhenReady
+        Engine.player.playWhenReady = play
+        Engine.pauseFade(!play)
         saveSoon()
     }
     /** Play, and nothing else: pressed while a song still loads it goes on loading. */
@@ -405,13 +427,20 @@ object Play : Engine.Listener {
         if (p.playWhenReady && p.playerError == null && p.playbackState != androidx.media3.common.Player.STATE_ENDED && p.playbackState != androidx.media3.common.Player.STATE_IDLE) return
         toggle()
     }
-    fun pause() { if (Engine.ready) Engine.player.pause() }
+    fun pause() { if (Engine.ready) { Engine.pauseFade(true); Engine.player.pause() } }
 
     /** Goes up with every jump to another place in the song: what shows the time looks again, also while it's paused. */
     var jumps by mutableIntStateOf(0)
         private set
     fun seek(to: Double) {
-        if (!loaded || !Engine.ready) resumeAt = to.coerceAtLeast(0.0) else Engine.player.seekTo((to * 1000).toLong().coerceAtLeast(0))
+        if (!loaded || !Engine.ready) resumeAt = to.coerceAtLeast(0.0)
+        else {
+            val target = to.coerceAtLeast(0.0)
+            Engine.cancelFade(keepGapless = true)
+            Engine.player.seekTo((target * 1000).toLong())
+            val c = current
+            if (Yield.set.crossfade > 0.0 && c != null && (length <= 0.0 || (length - target) / fxFor(c).speed > Yield.set.crossfade)) next()
+        }
         jumps++
         saveSoon()
         Sync.shown()
@@ -533,19 +562,23 @@ object Play : Engine.Listener {
 
     /** The sound this song has: its own, or the one for every song. */
     val ownSound get() = pref?.sound
+    private fun fxFor(t: Track): Fx {
+        val s = Yield.set
+        return (prefOf(t)?.sound?.let { s.copy(sound = it) } ?: s).fx
+    }
+    private fun lufsFor(t: Track): Double? = if (Local.lossless(t) != null) null else Yt.loudnessOf(t)
     fun sound() {
         if (!Engine.ready) return
         val s = Yield.set
         Engine.setFx((ownSound?.let { s.copy(sound = it) } ?: s).fx)
-        Engine.player.setHandleAudioBecomingNoisy(s.pauseOnUnplug)
+        Engine.setHandleNoisy(s.pauseOnUnplug)
     }
     private fun songSound() {
         sound()
         val c = current ?: return
         // (A lossless file is left as it is.)
-        if (Local.lossless(c) != null) { Engine.effects.lufs = null; return }
-        Engine.effects.lufs = Yt.loudnessOf(c)
-        if (Engine.effects.lufs == null) Yield.later(1500) { if (current === c) Engine.effects.lufs = Yt.loudnessOf(c) }
+        Engine.effects.lufs = lufsFor(c)
+        if (Local.lossless(c) == null && Engine.effects.lufs == null) Yield.later(1500) { if (current === c) Engine.effects.lufs = Yt.loudnessOf(c) }
     }
     fun change(f: Sound.() -> Sound) {
         val own = ownSound

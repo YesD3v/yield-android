@@ -99,6 +99,14 @@ class PlaybackService : MediaSessionService() {
             s.session?.setMediaButtonPreferences(s.buttons())
         }
 
+        /** The active player changed after a crossfade. */
+        fun swap() {
+            val s = here ?: return
+            s.session?.player = Outside(Engine.player)
+            last = ""
+            refresh()
+        }
+
         /** While songs are downloading, the phone is told that Yield is at work. */
         fun downloading(on: Boolean) {
             val c = Yield.context

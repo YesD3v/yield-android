@@ -90,7 +90,7 @@ private val GROUPS = listOf("Player", "Interface", "Music", "Application")
 private val FINDS = listOf(
     Triple("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"), Triple("playback", "Speed", "faster slower tempo"), Triple("playback", "Slowed, nightcore", "reverb style edit sped up"),
     Triple("playback", "Pitch", "higher lower semitones key follows speed record"), Triple("playback", "Reverb", "room hall echo space"), Triple("playback", "Just for this song", "own speed equalizer remember per song"),
-    Triple("playback", "Same loudness for every song", "normalize volume level quiet loud lufs replaygain"), Triple("playback", "Pause when headphones are unplugged", "disconnect resume bluetooth"), Triple("playback", "8D audio", "spatial surround headphones orbit circle"),
+    Triple("playback", "Same loudness for every song", "normalize volume level quiet loud lufs replaygain"), Triple("playback", "Crossfade", "fade blend smooth transition overlap gapless next song"), Triple("playback", "Pause when headphones are unplugged", "disconnect resume bluetooth"), Triple("playback", "8D audio", "spatial surround headphones orbit circle"),
     Triple("playback", "Music quality", "opus aac data saver bitrate kbps"), Triple("playback", "What a tap does", "click play next queue"), Triple("equalizer", "Equalizer", "eq bass treble bands presets boost"), Triple("equalizer", "Save a curve", "own preset custom equalizer"),
     Triple("lyrics", "Lyrics timing", "sync offset delay early late sooner later nudge"), Triple("lyrics", "Where lyrics come from", "source netease lrclib youtube music wrong switch"), Triple("lyrics", "Translate lyrics", "language google"), Triple("lyrics", "Text size", "bigger smaller lyrics font blur distance"),
     Triple("appearance", "Halftone", "look design flat dots"), Triple("appearance", "Liquid glass", "look design blur transparent"), Triple("appearance", "Color theme", "accent colour own new dynamic"), Triple("appearance", "Dark or light", "mode night day white black"),
@@ -193,6 +193,12 @@ private fun LazyListScope.playback() {
         Group("Loudness") {
             SwitchRow(Icons.SAME_LEVEL, "Same loudness for every song", "Loud songs are turned down and quiet ones up, so you can leave the volume alone", s.sameLoudness) { Yield.change { copy(sameLoudness = it) } }
             Only(s.sameLoudness) { ChoiceRow(Icons.VOLUME, "Loudness level", "Quiet keeps the most punch. Loud is closest to how most songs are made", s.loudnessLevel, listOf("quiet" to "Quiet", "normal" to "Normal", "loud" to "Loud")) { Yield.change { copy(loudnessLevel = it) } } }
+        }
+    }
+    item(key = "fade") {
+        val s = Yield.set
+        Group("Transitions") {
+            SlideRow(Icons.CARRY, "Crossfade", "Blends the end of one song into the next", s.crossfade, 0.0, 12.0, 0.5, { if (it == 0.0) t("Off") else tf("{0} s", if (it % 1.0 == 0.0) it.toInt() else it) }) { v -> Yield.change { copy(crossfade = v) }; Play.refreshCrossfade() }
         }
     }
     item(key = "out") {

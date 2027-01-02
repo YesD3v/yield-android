@@ -125,6 +125,16 @@ class CarryTest {
         for (k in Settings().json().keys) assertEquals(k, 1, listOf(k in Carry.TAKEN, k in Carry.GROWING, k in stays, k in otherwise).count { it })
     }
 
+    @Test fun crossfadeClampsAndCarriesOver() {
+        assertEquals(0.0, Settings.read(Json.parse("{}")).crossfade, 0.0)
+        assertEquals(0.0, Settings.read(Json.parse("""{"Crossfade":-5}""")).crossfade, 0.0)
+        assertEquals(12.0, Settings.read(Json.parse("""{"Crossfade":20}""")).crossfade, 0.0)
+        assertEquals(4.5, Settings.read(Json.parse("""{"Crossfade":4.5}""")).crossfade, 0.0)
+        assertEquals(4.5, Settings.read(Json(Settings(crossfade = 4.5).json())).crossfade, 0.0)
+        assertEquals(12.0, Carry.taken(Settings(), Json.parse("""{"Crossfade":25}""")).crossfade, 0.0)
+        assertEquals(0.0, Carry.taken(Settings(crossfade = 6.0), Json.parse("""{"Crossfade":-2}""")).crossfade, 0.0)
+    }
+
     @Test fun tenBandsAsFive() {
         assertEquals(List(5) { 3.0 }, five(List(10) { 3.0 }))
         assertEquals(listOf(12.0, 0.0, 0.0, 0.0, 0.0), five(listOf(20.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))
