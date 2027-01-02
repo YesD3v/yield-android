@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -51,6 +52,7 @@ import kotlin.math.sin
 object Pulse {
     private val spectrum = Spectrum()
     private val samples = FloatArray(2048)
+    private val farRaw = FloatArray(32)
     /** Goes up with every frame: what draws with it is drawn again. */
     var frame by mutableLongStateOf(0L)
         private set
@@ -91,7 +93,11 @@ object Pulse {
         // (What another device plays isn't heard here. It moves gently, so it's seen that something's on.)
         val far = Stage.far && Stage.playing
         val live = far || Stage.playing && Heard.read(samples)
-        val raw = if (far) FloatArray(32) { b -> (0.5f * exp(-b / 14f) + 0.12f) * (1 + 0.5f * kotlin.math.sin((now / 1e9 % 1000).toFloat() * (1.9f + 0.23f * b) + b * 1.7f)) } else if (live) spectrum.of(samples, Heard.sampleRate.toDouble()) else null
+        val raw = if (far) {
+            val t = (now / 1e9 % 1000).toFloat()
+            for (b in 0 until 32) farRaw[b] = (0.5f * exp(-b / 14f) + 0.12f) * (1 + 0.5f * sin(t * (1.9f + 0.23f * b) + b * 1.7f))
+            farRaw
+        } else if (live) spectrum.of(samples, Heard.sampleRate.toDouble()) else null
         var bass = 0f
         for (b in 0 until 32) {
             val r = raw?.get(b) ?: 0f
@@ -122,8 +128,15 @@ object Pulse {
     /** Runs while somebody watches and something moves. */
     @Composable
     fun Watch() {
+        val awake by rememberResumed()
         val on = Stage.playing || Stage.busy
-        LaunchedEffect(on) {
+        val need = awake && on && !Stage.far
+        DisposableEffect(need) {
+            if (need) Heard.demand(+1)
+            onDispose { if (need) Heard.demand(-1) }
+        }
+        LaunchedEffect(on, awake) {
+            if (!awake) return@LaunchedEffect
             watchers++
             try {
                 var go = true
@@ -197,9 +210,9 @@ fun Flow(modifier: Modifier = Modifier) {
     val colors = LocalColors.current
     val style = Yield.set.homeVisual
     // (Under the open player nobody sees it.)
-    val seen by remember { derivedStateOf { Sheet.v.value < 1f } }
+    val seen by remember { derivedStateOf { Sheet.v.value < 1f && !Yield.full } }
     if (seen) Pulse.Watch()
-    val lines = remember { arrayOfNulls<Ribbon>(4) to IntArray(1) }
+    val lines = remember(style) { if (style == "bars" || style == "dots") null else arrayOfNulls<Ribbon>(4) to IntArray(1) }
     Spacer(modifier.drawBehind {
         Pulse.frame
         val p = colors.p
@@ -235,6 +248,7 @@ fun Flow(modifier: Modifier = Modifier) {
                 }
             }
             else -> {
+                val lines = lines ?: return@drawBehind
                 val n = (w / (3 * u1)).toInt().coerceIn(8, 400)
                 if (lines.second[0] != n) { lines.second[0] = n; for (k in 0..3) lines.first[k] = Ribbon(n) }
                 for (k in 3 downTo 0) {
@@ -274,8 +288,9 @@ private const val LITTLE = 26
 fun PlayingMark(size: Dp, modifier: Modifier = Modifier, ink: Ink = { it.accent }) {
     val colors = LocalColors.current
     val style = Yield.set.playingMark
-    if (style != "speaker") Pulse.Watch()
-    val line = remember { Ribbon(LITTLE) }
+    val seen by remember { derivedStateOf { Sheet.v.value < 1f && !Yield.full } }
+    if (style != "speaker" && seen) Pulse.Watch()
+    val line = remember(style) { if (style == "speaker" || style == "bars") null else Ribbon(LITTLE) }
     Spacer(modifier.size(size).drawBehind {
         val c = ink(colors.p)
         val s = this.size.minDimension
@@ -293,7 +308,7 @@ fun PlayingMark(size: Dp, modifier: Modifier = Modifier, ink: Ink = { it.accent 
                     drawRoundRect(c, Offset(x0 + i * (bw + gap), center.y - h / 2), Size(bw, h), CornerRadius(bw / 2))
                 }
             }
-            else -> { Pulse.frame; littleWave(c, s, s * 0.67f, s * 0.095f, line) }
+            else -> line?.let { Pulse.frame; littleWave(c, s, s * 0.67f, s * 0.095f, it) }
         }
     })
 }

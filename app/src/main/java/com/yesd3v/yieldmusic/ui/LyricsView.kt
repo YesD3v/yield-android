@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +86,7 @@ import kotlin.math.min
 import kotlin.math.sign
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /** How long the lines take to their new places, how much later each one sets off than the one before, and how long the way back to the song is (seconds). */
@@ -99,10 +101,31 @@ private fun smooth(x: Float): Float { val v = x.coerceIn(0f, 1f); return v * v *
 
 /** Words of a line, laid out: where each of them starts and ends in the text. */
 /** `back`: something in it is read from right to left. */
-private class Sung(val l: TextLayoutResult, val words: List<Word>, val from: IntArray, val to: IntArray, val back: Boolean)
-private class Row(val line: Line, val y: Float, val h: Float, val main: Sung?, val mainY: Float, val back: Sung?, val backY: Float, val note: TextLayoutResult?, val noteY: Float)
+internal class Sung(val l: TextLayoutResult, val words: List<Word>, val from: IntArray, val to: IntArray, val back: Boolean)
+internal class Row(val line: Line, val y: Float, val h: Float, val main: Sung?, val mainY: Float, val back: Sung?, val backY: Float, val note: TextLayoutResult?, val noteY: Float)
 /** `right`: the song is read from right to left (Arabic, Hebrew), so all of its lines stand at the right. */
-private class Laid(val rows: List<Row>, val tall: Float, val synced: Boolean, val top: Float, val right: Boolean)
+private class Laid(val rows: List<Row>, val tall: Float, val synced: Boolean, val top: Float, val right: Boolean, val wide: Int)
+
+/** First row within 6 px of [ty], or -1 in a gap. */
+internal fun rowsAt(rows: List<Row>, ty: Float): Int {
+    var l = 0
+    var r = rows.size
+    while (l < r) { val mid = (l + r) ushr 1; if (rows[mid].y + rows[mid].h + 6f >= ty) r = mid else l = mid + 1 }
+    return if (l < rows.size && ty >= rows[l].y - 6f) l else -1
+}
+
+/** Rows visible between [lo] and [hi]. */
+internal fun rowsInRange(rows: List<Row>, lo: Float, hi: Float): IntRange {
+    if (rows.isEmpty()) return 0..-1
+    var l = 0
+    var r = rows.size
+    while (l < r) { val mid = (l + r) ushr 1; if (rows[mid].y + rows[mid].h > lo) r = mid else l = mid + 1 }
+    val a = if (l < rows.size) l else 0
+    var bl = 0
+    var br = rows.size
+    while (bl < br) { val mid = (bl + br) ushr 1; if (rows[mid].y < hi) bl = mid + 1 else br = mid }
+    return a..(bl - 1)
+}
 
 private fun lay(m: TextMeasurer, lines: List<Line>, notes: List<String>, look: LyricsLook, w: Float, view: Float, d: Density): Laid = with(d) {
     val k = (look.size / 100).toFloat()
@@ -121,6 +144,7 @@ private fun lay(m: TextMeasurer, lines: List<Line>, notes: List<String>, look: L
     }
     var y = if (synced) view * ANCHOR else 18.dp.toPx()
     val top = y
+    var wide = 120
     val rows = lines.mapIndexed { i, l ->
         y += gap
         val start = y
@@ -137,9 +161,10 @@ private fun lay(m: TextMeasurer, lines: List<Line>, notes: List<String>, look: L
         val n = notes.getOrNull(i)?.takeIf { it.isNotEmpty() && !l.isBreak }?.let { m.measure(it, note, constraints = room) }
         if (n != null) inner = ny + n.size.height
         y += inner + gap
+        wide = maxOf(wide, a?.l?.size?.width ?: 0, b?.l?.size?.width ?: 0, n?.size?.width ?: 0)
         Row(l, start, inner, a, ay, b, by, n, ny)
     }
-    Laid(rows, y, synced, top, right)
+    Laid(rows, y, synced, top, right, wide)
 }
 
 /** Where the lines are and which one is sung. */
@@ -154,12 +179,15 @@ private class Flowing(val laid: Laid, val view: Float) {
     var held by mutableStateOf(!laid.synced)
     private val from = FloatArray(laid.rows.size)
     private val since = DoubleArray(laid.rows.size) { -9.0 }
-    private var placed = false
+    var placed = false
+        private set
     private var back: Pair<Float, Double>? = null
     var moving = false
         private set
     val max get() = (if (laid.synced) (laid.rows.lastOrNull()?.y ?: 0f) - view * ANCHOR + 20 else laid.tall - view * 0.8f).coerceAtLeast(0f)
     private fun goal(i: Int) = (laid.rows[i].y - view * ANCHOR).coerceIn(0f, max)
+
+    fun wake(t: Double) { if (back != null) back = back!!.first to t; now = t }
 
     fun shift(i: Int, t: Double) = if (from[i] == 0f) 0f else from[i] * wayLeft(t - since[i])
     fun drawn(t: Double): Float { val (a, s) = back ?: return off; val u = ((t - s) / BACK).coerceIn(0.0, 1.0).toFloat(); val e = if (u < 0.5f) 4 * u * u * u else 1 - (2 - 2 * u).let { it * it * it } / 2; return a + (off - a) * e }
@@ -200,23 +228,27 @@ private class Flowing(val laid: Laid, val view: Float) {
     }
 }
 
+private data class LyricsWake(val playing: Boolean, val scrubbing: Boolean, val jumps: Int, val shift: Double, val held: Boolean)
+
 /** The song's lyrics, lit as they're sung; the lines around it are out of focus. A tap on one goes there. */
 @Composable
 fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
     val density = LocalDensity.current
     val fonts = LocalFontFamilyResolver.current
     val dir = LocalLayoutDirection.current
+    val measurer = remember(fonts, density, dir) { TextMeasurer(fonts, density, dir, 0) }
     val lines = LyricsNow.lines
     val notes = LyricsNow.translated
     val look = Yield.set.lyrics
     val colors = LocalColors.current
+    val awake by rememberResumed()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val side = 26.dp
         val (w, view) = with(density) { (maxWidth - side * 2).toPx() to maxHeight.toPx() }
         var flow by remember { mutableStateOf<Flowing?>(null) }
-        LaunchedEffect(lines, notes, look.size, look.gap, w, view) {
+        LaunchedEffect(lines, notes, look.size, look.gap, w, view, measurer) {
             if (lines.isEmpty()) { flow = null; return@LaunchedEffect }
-            val l = withContext(Dispatchers.Default) { lay(TextMeasurer(fonts, density, dir, 0), lines, notes, look, w, view, density) }
+            val l = withContext(Dispatchers.Default) { lay(measurer, lines, notes, look, w, view, density) }
             flow = Flowing(l, view)
         }
         val f = flow?.takeIf { lines.isNotEmpty() }
@@ -229,7 +261,23 @@ fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
         }
         // Every frame: which line it is, and how far each is on its way.
         // While the progress bar is dragged, they go along with it.
-        LaunchedEffect(f) { while (true) withFrameNanos { n -> val s = Sheet.scrub; f.step(n / 1e9, (s ?: Stage.position) - LyricsNow.shift, s != null) } }
+        LaunchedEffect(f, awake) {
+            if (!awake || !f.laid.synced) return@LaunchedEffect
+            var asleep = true
+            snapshotFlow { LyricsWake(Stage.playing, Sheet.scrub != null, Stage.jumps, LyricsNow.shift, f.held) }.collectLatest {
+                var first = true
+                do {
+                    withFrameNanos { n ->
+                        val t = n / 1e9
+                        if (first && asleep) { f.wake(t); asleep = false }
+                        first = false
+                        val s = Sheet.scrub
+                        f.step(t, (s ?: Stage.position) - LyricsNow.shift, s != null)
+                    }
+                } while (Stage.playing || Sheet.scrub != null || f.moving || (f.laid.synced && !f.placed))
+                asleep = true
+            }
+        }
         val rubber = rememberRubber()
         val scroll = rememberScrollableState { d -> if (abs(d) > 0.5f) bars(d > 0); f.by(d) }
         LaunchedEffect(scroll.isScrollInProgress, rubber.isInProgress, f) { if (f.laid.synced && f.held && !scroll.isScrollInProgress && !rubber.isInProgress) { delay(2000); f.release() } }
@@ -246,15 +294,18 @@ fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
         }.scrollable(scroll, Orientation.Vertical, rubber).pointerInput(f) {
             detectTapGestures { o ->
                 val at = f.drawn(f.now)
-                val i = f.laid.rows.indexOfFirst { r -> val y = r.y - at; o.y in y - 6..y + r.h + 6 }
-                val time = f.laid.rows.getOrNull(i)?.line?.time
+                val rows = f.laid.rows
+                val i = rowsAt(rows, o.y + at)
+                val time = rows.getOrNull(i)?.line?.time
                 if (o.y < size.height - floor && time != null) { Stage.seek((time + LyricsNow.shift).coerceAtLeast(0.0)); if (f.held) f.release() } else tapped(true)
                 touch()
             }
         }.overscroll(rubber)) {
             // Only what's near the screen is there at all.
-            val range by remember(f) { derivedStateOf { val o = f.off; val a = f.laid.rows.indexOfFirst { it.y + it.h > o - view * 0.35f }.coerceAtLeast(0); val b = f.laid.rows.indexOfLast { it.y < o + view * 1.35f }; a..b } }
-            for (i in range) androidx.compose.runtime.key(i) { LyricRow(f, i, side, look.blur.toFloat() / 100) }
+            val range by remember(f) {
+                derivedStateOf { val o = f.off; rowsInRange(f.laid.rows, o - view * 0.35f, o + view * 1.35f) }
+            }
+            for (i in range) androidx.compose.runtime.key(i) { LyricRow(f, i, side, look.blur.toFloat() / 100, measurer) }
         }
     }
 }
@@ -295,10 +346,15 @@ private fun hazy(m: TextMeasurer, r: Row, strength: Float, p: Palette, d: Densit
     }
 }
 
+private val softenBuffer = ThreadLocal<ByteBuffer>()
+
 /** Three times the average of each point and the ones next to it, both ways: as good as a real blur. */
 private fun soften(m: Bitmap) {
     val (w, h, row) = Triple(m.width, m.height, m.rowBytes)
-    val all = ByteBuffer.allocate(row * h)
+    val need = row * h
+    var all = softenBuffer.get()
+    if (all == null || all.capacity() < need) { all = ByteBuffer.allocate(maxOf(need, 4096)); softenBuffer.set(all) }
+    all.clear(); all.limit(need)
     m.copyPixelsToBuffer(all)
     val p = all.array()
     fun along(start: Int, n: Int, step: Int) {
@@ -317,7 +373,7 @@ private fun soften(m: Bitmap) {
 }
 
 @Composable
-private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
+private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float, measurer: TextMeasurer) {
     val colors = LocalColors.current
     val r = f.laid.rows[i]
     val synced = f.laid.synced
@@ -335,10 +391,8 @@ private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
     }
     // Its pictures out of focus are made when they're needed, and then they're there.
     val density = LocalDensity.current
-    val fonts = LocalFontFamilyResolver.current
-    val dir = LocalLayoutDirection.current
     var haze by remember(strength) { mutableStateOf<List<Hazy>?>(null) }
-    if (synced && !held && strength > 0 && haze == null && !r.line.isBreak) LaunchedEffect(r, strength) { haze = withContext(Dispatchers.Default) { hazy(TextMeasurer(fonts, density, dir, 0), r, strength, colors.p, density) } }
+    if (synced && !held && strength > 0 && haze == null && !r.line.isBreak) LaunchedEffect(r, strength, measurer) { haze = withContext(Dispatchers.Default) { hazy(measurer, r, strength, colors.p, density) } }
     val b by animateFloatAsState(if (haze != null) blur else 0f, glide(420), label = "blur")
     val a by animateFloatAsState(seen, glide(420), label = "seen")
     val grown by animateFloatAsState(if (on || !synced) 1f else 0f, glide(380), label = "grown")
@@ -346,7 +400,7 @@ private fun LyricRow(f: Flowing, i: Int, side: Dp, strength: Float) {
     val light = remember { Animatable(0f) }
     LaunchedEffect(on) { if (on) light.snapTo(1f) else light.animateTo(0f, glide(560)) }
     val h = with(density) { r.h.toDp() }
-    val w = with(density) { f.laid.rows.maxOf { x -> maxOf(x.main?.l?.size?.width ?: 0, x.back?.l?.size?.width ?: 0, x.note?.size?.width ?: 0, 120) }.toDp() }
+    val w = with(density) { f.laid.wide.toDp() }
     Spacer(Modifier.padding(start = side).size(w, h).graphicsLayer {
         val t = f.now
         translationY = r.y - f.drawn(t) + f.shift(i, t)
@@ -443,7 +497,7 @@ private fun DrawScope.dots(x: Float, y: Float, size: Float, time: Pair<Float, Fl
 private fun Waiting(modifier: Modifier) {
     val colors = LocalColors.current
     var t by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) withFrameNanos { t = it } }
+    LaunchedEffect(Unit) { snapshotFlow { Sheet.v.value > 0.001f || Yield.full }.collectLatest { on -> if (on) while (true) withFrameNanos { t = it } } }
     Spacer(modifier.size(120.dp, 40.dp).drawBehind { row(0f, center.y, 12.dp.toPx(), ((t / 1e9 * 0.85) % 1.0).toFloat() * 4.6f - 0.8f, 1f, 1f, dim(colors.p), lit(colors.p)) })
 }
 

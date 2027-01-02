@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,10 +90,18 @@ object Fold : NestedScrollConnection {
 
 /** Where the song is, looked at a few times a second while it plays. */
 @Composable
-fun position(often: Long = 200): State<Double> {
+fun position(often: Long = 200): State<Double> = position(often, true)
+
+@Composable
+internal fun position(often: Long, active: Boolean): State<Double> {
     val at = remember { mutableDoubleStateOf(Stage.position) }
     val v = Stage.version
-    LaunchedEffect(Stage.playing, Stage.current?.key, v, Stage.jumps, often) { at.doubleValue = Stage.position; while (Stage.playing) { delay(often); at.doubleValue = Stage.position }; delay(120); at.doubleValue = Stage.position }
+    LaunchedEffect(Stage.playing, Stage.current?.key, v, Stage.jumps, often, active) {
+        if (!active) return@LaunchedEffect
+        at.doubleValue = Stage.position
+        while (Stage.playing) { delay(often); at.doubleValue = Stage.position }
+        delay(120); at.doubleValue = Stage.position
+    }
     return at
 }
 
@@ -181,7 +190,8 @@ private fun Mini(modifier: Modifier, fold: () -> Float) {
     }
     val scope = rememberCoroutineScope()
     val aside = remember { Animatable(0f) }
-    val at = position(500)
+    val seen by remember { derivedStateOf { Sheet.v.value < 1f && !Yield.full } }
+    val at = position(500, seen)
     LaunchedEffect(s.key) { if (aside.value != 0f) { aside.snapTo(-aside.value * 0.6f); aside.animateTo(0f, springy(300f, 0.85f)) } }
     Row(modifier.layout { m, c ->
         val in_ = lerp(0f, 50.dp.toPx(), fold()).toInt()

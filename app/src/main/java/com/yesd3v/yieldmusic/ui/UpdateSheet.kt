@@ -21,7 +21,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,7 @@ import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
@@ -68,7 +71,21 @@ fun DownloadMark(side: Dp, going: Boolean, paused: Boolean, part: Float?, done: 
     val speed = remember { Animatable(0f) }
     LaunchedEffect(going && !done) { if (going && !done) speed.snapTo(1f) else speed.animateTo(0f, glide(640)) }
     var turn by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) { var last = 0L; while (true) withFrameNanos { n -> if (last > 0 && speed.value > 0.001f) turn = (turn + (n - last) / 1e9f / 3.2f * speed.value) % 1f; last = n } }
+    val active by rememberUpdatedState(going && !done)
+    LaunchedEffect(Unit) {
+        snapshotFlow { active || speed.value > 0.001f }.collectLatest { on ->
+            if (!on) return@collectLatest
+            var last = 0L
+            while (active || speed.value > 0.001f) withFrameNanos { n ->
+                if (last > 0 && speed.value > 0.001f) turn = (turn + (n - last) / 1e9f / 3.2f * speed.value) % 1f
+                last = n
+            }
+        }
+    }
+    val arrow = remember { Path() }
+    val whole = remember { Path() }
+    val out = remember { Path() }
+    val measure = remember { PathMeasure() }
     Spacer(modifier.size(side).drawBehind {
         val c = colors.p.accent
         val s = size.width / 26
@@ -80,12 +97,17 @@ fun DownloadMark(side: Dp, going: Boolean, paused: Boolean, part: Float?, done: 
             val ink = c.fade(1 - check / 0.45f)
             fun at(ax: Float, ay: Float) = Offset(x + (ax - 12) * z, y + (ay - (12 - 2.5f * ring)) * z)
             val w = 2.1f / (1 - 0.1f * ring) * slim * z
-            drawPath(Path().apply { moveTo(at(12f, 3.5f).x, at(12f, 3.5f).y); lineTo(at(12f, 15.5f).x, at(12f, 15.5f).y); moveTo(at(7f, 10.5f).x, at(7f, 10.5f).y); lineTo(at(12f, 15.5f).x, at(12f, 15.5f).y); lineTo(at(17f, 10.5f).x, at(17f, 10.5f).y) }, ink, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            arrow.rewind()
+            arrow.moveTo(at(12f, 3.5f).x, at(12f, 3.5f).y); arrow.lineTo(at(12f, 15.5f).x, at(12f, 15.5f).y)
+            arrow.moveTo(at(7f, 10.5f).x, at(7f, 10.5f).y); arrow.lineTo(at(12f, 15.5f).x, at(12f, 15.5f).y); arrow.lineTo(at(17f, 10.5f).x, at(17f, 10.5f).y)
+            drawPath(arrow, ink, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         if (check > 0.3f) {
-            val whole = Path().apply { moveTo(x + (7.2f - 12) * z, y + 0.4f * z); lineTo(x - 1.5f * z, y + 3.7f * z); lineTo(x + 4.8f * z, y - 3.1f * z) }
-            val m = PathMeasure().apply { setPath(whole, false) }
-            val out = Path(); m.getSegment(0f, m.length * (check - 0.3f) / 0.7f, out, true)
+            whole.rewind()
+            whole.moveTo(x + (7.2f - 12) * z, y + 0.4f * z); whole.lineTo(x - 1.5f * z, y + 3.7f * z); whole.lineTo(x + 4.8f * z, y - 3.1f * z)
+            measure.setPath(whole, false)
+            out.rewind()
+            measure.getSegment(0f, measure.length * (check - 0.3f) / 0.7f, out, true)
             drawPath(out, c, style = Stroke(2.4f * z * slim, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         if (ring < 0.999f) { val half = 7.5f * k * (1 - ring); drawLine(c.fade(1 - ring), Offset(x - half, y + 8 * k), Offset(x + half, y + 8 * k), 2.1f * k * slim, StrokeCap.Round) }
