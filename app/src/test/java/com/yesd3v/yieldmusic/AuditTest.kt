@@ -18,6 +18,7 @@ import com.yesd3v.yieldmusic.data.Way
 import com.yesd3v.yieldmusic.data.Ways
 import com.yesd3v.yieldmusic.play.Line
 import com.yesd3v.yieldmusic.play.Stretch
+import com.yesd3v.yieldmusic.play.downmix
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
