@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -17,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -62,10 +64,14 @@ object Flight {
 
     var trip by mutableStateOf<Trip?>(null)
         private set
-    private val spots = HashMap<String, Spot>()
+    internal val spots: HashMap<String, Spot> = HashMap()
 
-    fun put(key: String, c: LayoutCoordinates, radius: Float, melts: Boolean) { spots[key] = Spot(c, radius, melts) }
-    private fun spot(key: String) = spots[key]?.takeIf { it.at.isAttached }
+    fun put(key: String, c: LayoutCoordinates, radius: Float, melts: Boolean) {
+        if (spots.size > 64) spots.entries.removeAll { !it.value.at.isAttached }
+        spots[key] = Spot(c, radius, melts)
+    }
+    fun drop(key: String, c: LayoutCoordinates?) { if (c == null || spots[key]?.at === c) spots.remove(key) }
+    private fun spot(key: String) = spots[key]?.let { if (it.at.isAttached) it else { spots.remove(key); null } }
     fun rect(s: Spot) = Rect(s.at.positionInRoot(), Size(s.at.size.width.toFloat(), s.at.size.height.toFloat()))
     /** Whether any of it can be seen (a row it's in may have scrolled on). */
     private fun seen(s: Spot) = s.at.boundsInRoot().let { it.width > 8 && it.height > 8 }
@@ -84,7 +90,11 @@ object Flight {
 }
 
 /** A cover that can fly. */
-fun Modifier.spot(key: String?, radius: Float, melts: Boolean = false) = if (key == null) this else onPlaced { Flight.put(key, it, radius, melts) }.graphicsLayer { alpha = if (Flight.hides(key)) 0f else 1f }
+fun Modifier.spot(key: String?, radius: Float, melts: Boolean = false) = if (key == null) this else composed {
+    var last by remember(key) { mutableStateOf<LayoutCoordinates?>(null) }
+    DisposableEffect(key) { onDispose { Flight.drop(key, last) } }
+    onPlaced { last = it; Flight.put(key, it, radius, melts) }.graphicsLayer { alpha = if (Flight.hides(key)) 0f else 1f }
+}
 
 /** How bright the open page's cover is where buttons and its name stand on it (0: dark enough for them), so they can be read on any picture. */
 object Glare {

@@ -15,9 +15,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -38,6 +39,7 @@ import com.yesd3v.yieldmusic.look.mix
 import com.yesd3v.yieldmusic.look.palette
 import com.yesd3v.yieldmusic.look.wash
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.max
@@ -96,6 +98,8 @@ private fun smooth(p: Pixels): ImageBitmap {
 }
 
 private class Layer(val image: ImageBitmap?, val colors: List<Color>, val half: Boolean, val glare: Float = 0f)
+private val FALLBACK_COLORS = listOf(hex(0xFF26262C), hex(0xFF1C1C21), hex(0xFF141418))
+private val DARK_VIGNETTE = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.08f), Color.Black.copy(alpha = 0.18f), Color.Black.copy(alpha = 0.42f)))
 
 private fun DrawScope.stretched(i: ImageBitmap, at: Offset, side: Offset, alpha: Float) = drawImage(i, IntOffset.Zero, IntSize(i.width, i.height), IntOffset(at.x.toInt(), at.y.toInt()), IntSize(side.x.toInt(), side.y.toInt()), alpha, filterQuality = FilterQuality.High)
 
@@ -125,44 +129,61 @@ fun Backdrop(modifier: Modifier = Modifier, player: Boolean = false) {
     // With motion it's a little larger, and wanders.
     var time by remember { mutableFloatStateOf(0f) }
     val moving = set.backdropMotion && !half && set.backdropMode != "color"
-    if (moving) LaunchedEffect(Unit) { while (true) withFrameNanos { time = (it / 1_000_000 % 10_000_000) / 1000f } }
-    Spacer(modifier.fillMaxSize().drawBehind {
-        val p = colors.p
-        drawRect(if (half) if (player) p.window else p.main else p.window)
-        if (half) {
-            val part = if (player) 0.95f else 1f
-            val all = Offset(size.width, size.height * if (player) 1.25f else 1f)
-            old?.takeIf { it.half }?.image?.let { stretched(it, Offset.Zero, all, (1 - v.value) * part) }
-            now?.takeIf { it.half }?.image?.let { stretched(it, Offset.Zero, all, v.value * part) }
-            return@drawBehind
+    LaunchedEffect(moving, player) {
+        if (!moving) return@LaunchedEffect
+        snapshotFlow { player || (Sheet.v.value < 1f && !Yield.full) }.collectLatest { on ->
+            if (on) while (true) withFrameNanos { time = (it / 1_000_000 % 10_000_000) / 1000f }
         }
-        if (set.backdropMode == "color") {
+    }
+    Spacer(modifier.fillMaxSize().drawWithCache {
+        val mode = set.backdropMode
+        val colorBrush = if (!half && mode == "color") {
             val (x, y) = (colorOf(set.backdropColor1) ?: Color.Black) to (colorOf(set.backdropColor2) ?: Color.Black)
             val (a, b) = if (light) x.mix(Color.White, 0.58f) to y.mix(Color.White, 0.74f) else x to y
-            drawRect(Brush.linearGradient(listOf(a, b), Offset.Zero, Offset(size.width, size.height)))
-            val d = (100 - set.backdropBrightness.toFloat()) / 100
-            drawRect(if (light) hex(0xFFFCFCFE).copy(alpha = 0.25f * (1 - d)) else Color.Black.copy(alpha = 0.4f * d))
-        } else {
-            if (now?.image == null || now?.half == true) drawRect(Brush.linearGradient(listOf(hex(0xFF26262C), hex(0xFF1C1C21), hex(0xFF141418)), Offset.Zero, Offset(size.width, size.height)))
-            val tint = set.backdropTint.toFloat() / 100
-            val out = (if (moving) 140.dp else 60.dp).toPx()
-            val side = max(size.width, size.height) + 2 * out
-            val go = if (moving) Offset(sin(time * 0.11f) * 70.dp.toPx(), cos(time * 0.083f) * 60.dp.toPx()) else Offset.Zero
-            for ((l, o) in listOf(old to 1f, now to v.value)) if (l?.image != null && !l.half) { // (another look's, for a moment after switching, is left out)
-                // The middle of it: a phone is narrow.
-                stretched(l.image, Offset((size.width - side) / 2, -out) + go, Offset(side, side), o)
-                drawRect(Brush.linearGradient(l.colors.map { it.copy(alpha = tint * o) }, Offset.Zero, Offset(size.width, size.height)))
-                // Words stand right on it here: a white cover is taken back until they can be read.
-                if (!light && l.glare > 0.01f) drawRect(Color.Black.copy(alpha = 0.36f * l.glare * o))
+            Brush.linearGradient(listOf(a, b), Offset.Zero, Offset(size.width, size.height))
+        } else null
+        val fallbackBrush = if (!half && mode != "color") Brush.linearGradient(FALLBACK_COLORS, Offset.Zero, Offset(size.width, size.height)) else null
+        val oldBrush = old?.takeIf { !it.half && it.colors.size >= 2 }?.let { Brush.linearGradient(it.colors, Offset.Zero, Offset(size.width, size.height)) }
+        val nowBrush = now?.takeIf { !it.half && it.colors.size >= 2 }?.let { Brush.linearGradient(it.colors, Offset.Zero, Offset(size.width, size.height)) }
+        onDrawBehind {
+            val p = colors.p
+            drawRect(if (half) if (player) p.window else p.main else p.window)
+            if (half) {
+                val part = if (player) 0.95f else 1f
+                val all = Offset(size.width, size.height * if (player) 1.25f else 1f)
+                old?.takeIf { it.half }?.image?.let { stretched(it, Offset.Zero, all, (1 - v.value) * part) }
+                now?.takeIf { it.half }?.image?.let { stretched(it, Offset.Zero, all, v.value * part) }
+                return@onDrawBehind
             }
-            val bright = set.backdropBrightness.toFloat()
-            if (light) drawRect(hex(0xFFFCFCFE).copy(alpha = (0.6f + (bright - 50) / 50 * 0.3f).coerceIn(0.3f, 0.9f)))
-            else {
-                val d = ((100 - bright) / 50).coerceIn(0f, 1f)
-                drawRect(Brush.verticalGradient(listOf(0.08f, 0.18f, 0.42f).map { Color.Black.copy(alpha = it * d) }))
-                if (bright < 50) drawRect(Color.Black.copy(alpha = (50 - bright) / 50 * 0.65f))
+            if (mode == "color") {
+                colorBrush?.let { drawRect(it) }
+                val d = (100 - set.backdropBrightness.toFloat()) / 100
+                drawRect(if (light) hex(0xFFFCFCFE).copy(alpha = 0.25f * (1 - d)) else Color.Black.copy(alpha = 0.4f * d))
+            } else {
+                if (now?.image == null || now?.half == true) fallbackBrush?.let { drawRect(it) }
+                val tint = set.backdropTint.toFloat() / 100
+                val out = (if (moving) 140.dp else 60.dp).toPx()
+                val side = max(size.width, size.height) + 2 * out
+                val go = if (moving) Offset(sin(time * 0.11f) * 70.dp.toPx(), cos(time * 0.083f) * 60.dp.toPx()) else Offset.Zero
+                fun paint(l: Layer?, brush: Brush?, o: Float) {
+                    if (l?.image == null || l.half) return
+                    // The middle of it: a phone is narrow.
+                    stretched(l.image, Offset((size.width - side) / 2, -out) + go, Offset(side, side), o)
+                    if (brush != null && tint * o > 0.001f) drawRect(brush, alpha = (tint * o).coerceIn(0f, 1f))
+                    // Words stand right on it here: a white cover is taken back until they can be read.
+                    if (!light && l.glare > 0.01f) drawRect(Color.Black.copy(alpha = 0.36f * l.glare * o))
+                }
+                paint(old, oldBrush, 1f)
+                paint(now, nowBrush, v.value)
+                val bright = set.backdropBrightness.toFloat()
+                if (light) drawRect(hex(0xFFFCFCFE).copy(alpha = (0.6f + (bright - 50) / 50 * 0.3f).coerceIn(0.3f, 0.9f)))
+                else {
+                    val d = ((100 - bright) / 50).coerceIn(0f, 1f)
+                    if (d > 0.001f) drawRect(DARK_VIGNETTE, alpha = d)
+                    if (bright < 50) drawRect(Color.Black.copy(alpha = (50 - bright) / 50 * 0.65f))
+                }
             }
+            if (!player) drawRect(p.main)
         }
-        if (!player) drawRect(p.main)
     })
 }

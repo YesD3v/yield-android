@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -221,8 +222,8 @@ private fun Player(s: Track) {
             // The handle.
             val colors = LocalColors.current
             Spacer(Modifier.align(Alignment.TopCenter).padding(top = top + 4.dp).size(90.dp, 22.dp).tap(0.9f, t("Close")) { Yield.player = false }.drawBehind { drawRoundRect(colors.p.text.copy(alpha = 0.32f), Offset(center.x - 19.dp.toPx(), center.y - 2.4.dp.toPx()), Size(38.dp.toPx(), 4.8.dp.toPx()), CornerRadius(3.dp.toPx())) })
-            Controls(s, Modifier.align(Alignment.BottomCenter).padding(bottom = low + 8.dp), { m }, { bar }, chrome) { touched++ }
-            if (Yield.set.showStats && !Stage.far) StatsNote(Modifier.align(Alignment.TopStart).padding(top = headLow + 2.dp, start = 16.dp))
+            Controls(s, Modifier.align(Alignment.BottomCenter).padding(bottom = low + 8.dp), { m }, { bar }, chrome, !covered) { touched++ }
+            if (Yield.set.showStats && !Stage.far && !covered) StatsNote(Modifier.align(Alignment.TopStart).padding(top = headLow + 2.dp, start = 16.dp))
         }
         BigCover(s, big, head, { m })
     }
@@ -327,11 +328,14 @@ fun Moving(text: String, style: TextStyle, modifier: Modifier = Modifier, on: Bo
 /** Sets off and lands gently, and goes evenly in between, so it can be read. */
 private val Steady = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.08f, 0.75f, 0.92f)
 
+private val LocalSeekActive = staticCompositionLocalOf { true }
+
 @Composable
-private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () -> Float, there: Boolean, touch: () -> Unit) {
+private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () -> Float, there: Boolean, visible: Boolean = true, touch: () -> Unit) {
     val m = mode()
     val colors = LocalColors.current
     val context = LocalContext.current
+    val shown by remember { derivedStateOf { Sheet.v.value > 0.001f } }
     Column(modifier.fillMaxWidth().padding(horizontal = 26.dp)) {
         // Its words, under the big cover. With the lyrics up, what can be done with those stands there.
         if (Sheet.mode == 1 && m > 0.6f) Row(Modifier.fillMaxWidth().height(66.dp).graphicsLayer { val b = bar() * ((m - 0.6f) / 0.4f).coerceIn(0f, 1f); alpha = b; translationY = (1 - b) * 24.dp.toPx() }, Arrangement.spacedBy(9.dp, Alignment.End), Alignment.CenterVertically) {
@@ -353,7 +357,7 @@ private fun Controls(s: Track, modifier: Modifier, mode: () -> Float, bar: () ->
         }
         Column(Modifier.then(if (Sheet.mode != 0) Modifier.touching { if (it) touch() } else Modifier).graphicsLayer { val b = bar(); alpha = b; translationY = (1 - b) * 46.dp.toPx() }) {
             Spacer(Modifier.height(10.dp))
-            Seek(Modifier.fillMaxWidth())
+            CompositionLocalProvider(LocalSeekActive provides (visible && shown)) { Seek(Modifier.fillMaxWidth()) }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().height(80.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 if (there || Sheet.mode != 1) {
@@ -439,7 +443,7 @@ fun sleepMenu(at: Rect?) {
 @Composable
 fun Seek(modifier: Modifier = Modifier) {
     val colors = LocalColors.current
-    val at = position(120)
+    val at = position(120, LocalSeekActive.current)
     var held by remember { mutableStateOf(false) }
     // Let go of, it stays there until the player has got there too.
     LaunchedEffect(held, Sheet.scrub) { if (!held && Sheet.scrub != null) { delay(450); Sheet.scrub = null } }
@@ -493,7 +497,12 @@ fun Seek(modifier: Modifier = Modifier) {
 @Composable
 private fun StatsNote(modifier: Modifier) {
     var words by remember { mutableStateOf("") }
-    LaunchedEffect(Stage.current?.key) { while (true) { words = com.yesd3v.yieldmusic.play.Engine.about(); delay(1000) } }
+    val seen by remember { derivedStateOf { Sheet.v.value > 0.001f } }
+    LaunchedEffect(Stage.current?.key, Stage.playing, seen) {
+        if (!seen) return@LaunchedEffect
+        words = com.yesd3v.yieldmusic.play.Engine.about()
+        while (Stage.playing) { delay(1000); words = com.yesd3v.yieldmusic.play.Engine.about() }
+    }
     val colors = LocalColors.current
     Txt(words, type(11f, 500, line = 1.45f), modifier.drawBehind { drawRoundRect(Color.Black.copy(alpha = 0.55f), cornerRadius = CornerRadius(10.dp.toPx())) }.padding(horizontal = 11.dp, vertical = 8.dp), 12) { colors.p.text.copy(alpha = 0.86f) }
 }

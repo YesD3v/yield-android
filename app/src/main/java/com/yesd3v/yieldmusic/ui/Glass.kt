@@ -68,6 +68,22 @@ fun Modifier.behind(b: Behind) = onGloballyPositioned { b.at = it.positionInRoot
 private const val SMALL = 4f
 private const val ROOM = 14f
 
+private class FrostCache {
+    var blurR = -1f
+    var blur: BlurEffect? = null
+    var strokeW = -1f
+    var stroke: Stroke? = null
+    var glass = false
+    var light = false
+    var hasLook = false
+    var tabFill: Brush? = null
+    var tabStroke: Brush? = null
+    var edgeBrush: Brush? = null
+    var lastSize = Size.Unspecified
+    var lastDir = LayoutDirection.Ltr
+    var lastShape: Shape? = null
+}
+
 /**
  * Frosted glass over what's behind it, in Liquid glass; a solid plate in Halftone. The blur is made at a quarter of the size: nobody can tell,
  * and it's quick enough for every frame.
@@ -78,16 +94,21 @@ fun Modifier.frost(shape: Shape, tint: (Palette) -> Color, blur: Dp = 26.dp, sol
     val small = rememberGraphicsLayer()
     var at by remember { mutableStateOf(Offset.Zero) }
     val path = remember { Path() }
+    val cache = remember { FrostCache() }
     this.onGloballyPositioned { at = it.positionInRoot() }.drawBehind {
         val p = colors.p
         val v = shown()
         if (v <= 0.001f) return@drawBehind
-        val o = shape.createOutline(size, layoutDirection, this)
-        path.rewind()
-        when (o) { is Outline.Generic -> path.addPath(o.path); is Outline.Rounded -> path.addRoundRect(o.roundRect); is Outline.Rectangle -> path.addRect(o.rect) }
+        if (cache.lastSize != size || cache.lastDir != layoutDirection || cache.lastShape != shape) {
+            cache.lastSize = size; cache.lastDir = layoutDirection; cache.lastShape = shape
+            val o = shape.createOutline(size, layoutDirection, this)
+            path.rewind()
+            when (o) { is Outline.Generic -> path.addPath(o.path); is Outline.Rounded -> path.addRoundRect(o.roundRect); is Outline.Rectangle -> path.addRect(o.rect) }
+        }
         if (p.glass && behind != null && canBlur) {
             val r = blur.toPx() / SMALL
-            small.renderEffect = BlurEffect(r, r, TileMode.Mirror)
+            if (cache.blurR != r || cache.blur == null) { cache.blurR = r; cache.blur = BlurEffect(r, r, TileMode.Mirror) }
+            if (small.renderEffect !== cache.blur) small.renderEffect = cache.blur
             small.alpha = v
             // A little of what's around it counts too, but only where there is something: what isn't there would let the page through.
             val all = behind.layer.size
@@ -103,14 +124,24 @@ fun Modifier.frost(shape: Shape, tint: (Palette) -> Color, blur: Dp = 26.dp, sol
             clipPath(path) { translate(-a * SMALL, -b * SMALL) { scale(kx, ky, Offset.Zero) { drawLayer(small) } } }
             drawPath(path, tint(p).fade(v))
         } else drawPath(path, (if (p.glass) p.floor.copy(alpha = 0.96f) else solid(p)).fade(v))
+        val sw = 1.dp.toPx()
+        if (cache.strokeW != sw || cache.stroke == null) { cache.strokeW = sw; cache.stroke = Stroke(sw) }
+        val stroke = cache.stroke!!
+        if (!cache.hasLook || cache.glass != p.glass || cache.light != p.light) {
+            cache.hasLook = true; cache.glass = p.glass; cache.light = p.light
+            val w = if (p.light && !p.glass) Color.Black else Color.White
+            cache.tabFill = if (p.glass) Brush.verticalGradient(listOf(w.copy(alpha = if (p.light) 0.62f else 0.2f), w.copy(alpha = if (p.light) 0.42f else 0.1f))) else null
+            val (a, b, c) = if (p.glass) if (p.light) Triple(0.95f, 0.6f, 0.2f) else Triple(0.42f, 0.14f, 0f) else Triple(0.16f, 0.05f, 0f)
+            cache.tabStroke = Brush.verticalGradient(0f to w.copy(alpha = a), 0.7f to w.copy(alpha = b), 1f to w.copy(alpha = c))
+            val edge = p.edge
+            cache.edgeBrush = if (edge.isNotEmpty()) Brush.verticalGradient(*edge.toTypedArray()) else null
+        }
         if (tab) {
             // A tab at the screen's edge: lit where it's away from it.
-            val w = if (p.light && !p.glass) Color.Black else Color.White
-            if (p.glass) drawPath(path, Brush.verticalGradient(listOf(w.copy(alpha = (if (p.light) 0.62f else 0.2f) * v * glow), w.copy(alpha = (if (p.light) 0.42f else 0.1f) * v * glow))))
-            val (a, b, c) = if (p.glass) if (p.light) Triple(0.95f, 0.6f, 0.2f) else Triple(0.42f, 0.14f, 0f) else Triple(0.16f, 0.05f, 0f)
-            drawPath(path, Brush.verticalGradient(0f to w.copy(alpha = a * v), 0.7f to w.copy(alpha = b * v), 1f to w.copy(alpha = c * v)), style = Stroke(1.dp.toPx()))
-        } else if (line && p.edge.isNotEmpty()) drawPath(path, Brush.verticalGradient(*p.edge.map { it.first to it.second.fade(v) }.toTypedArray()), style = Stroke(1.dp.toPx()))
-        else if (line) drawPath(path, p.accent.fade(0.16f * v), style = Stroke(1.dp.toPx()))
+            cache.tabFill?.let { drawPath(path, it, alpha = (v * glow).coerceIn(0f, 1f)) }
+            drawPath(path, cache.tabStroke!!, alpha = v.coerceIn(0f, 1f), style = stroke)
+        } else if (line && cache.edgeBrush != null) drawPath(path, cache.edgeBrush!!, alpha = v.coerceIn(0f, 1f), style = stroke)
+        else if (line) drawPath(path, p.accent.fade(0.16f * v), style = stroke)
     }
 }
 
@@ -141,6 +172,8 @@ class TabShape(private val side: Dp, private val flare: Dp, private val round: D
             close()
         })
     }
+    override fun equals(other: Any?) = other is TabShape && side == other.side && flare == other.flare && round == other.round
+    override fun hashCode() = (side.hashCode() * 31 + flare.hashCode()) * 31 + round.hashCode()
 }
 
 /** Corners between a circle and a square, all around. */
@@ -150,6 +183,8 @@ class SoftShape(private val radius: Dp) : Shape {
         val (w, h) = size.width to size.height
         Outline.Generic(Path().apply { soft(0f, r, 0f, 0f, r, 0f, true); soft(w - r, 0f, w, 0f, w, r); soft(w, h - r, w, h, w - r, h); soft(r, h, 0f, h, 0f, h - r); close() })
     }
+    override fun equals(other: Any?) = other is SoftShape && radius == other.radius
+    override fun hashCode() = radius.hashCode()
 }
 
 /** What tabs at the screen's edge are made of in Halftone: the page's color, nearly black, so it belongs to what plays. */

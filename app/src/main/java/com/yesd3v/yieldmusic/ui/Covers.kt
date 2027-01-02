@@ -93,7 +93,14 @@ fun SignCover(i: Icon, shape: Shape, modifier: Modifier = Modifier) {
     Box(modifier.clip(shape).drawBehind { drawRect(Brush.linearGradient(colors.p.liked)); icon(i, center, size.minDimension * 0.42f, Color.White) })
 }
 
-private val linesOf = HashMap<String, String>()
+internal val linesOf: LinkedHashMap<String, String> = object : LinkedHashMap<String, String>(200, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > 200
+}
+internal fun cachedLines(key: String, make: () -> String): String {
+    synchronized(linesOf) { linesOf[key]?.let { return it } }
+    val v = make()
+    synchronized(linesOf) { return linesOf.getOrPut(key) { v } }
+}
 
 private fun TextMeasurer.wide(s: String, stretch: Float) = measure(s, type(100f, 800, true, stretch).copy(fontSize = 100.sp), softWrap = false, maxLines = 1).size.width / density()
 private fun density() = Yield.context.resources.displayMetrics.scaledDensity
@@ -103,7 +110,7 @@ private fun density() = Yield.context.resources.displayMetrics.scaledDensity
 fun Letters(text: String, own: Boolean = false) {
     val m = rememberTextMeasurer(4)
     Box(Modifier.fillMaxSize().drawWithCache {
-        val words = if (!own) text else linesOf.getOrPut(text) {
+        val words = if (!own) text else cachedLines(text) {
             Covers.breakLines(text, 3) { l -> (100 * 414 / l.maxOf { m.wide(it, 1.3f) }.coerceAtLeast(1f)).coerceAtMost(when (l.size) { 1 -> 115f; 2 -> 96f; else -> 78f }) }.joinToString("\n").replace('|', '/')
         }
         val k = size.width / 480
@@ -139,7 +146,7 @@ fun CardLetters(title: String) {
     Box(Modifier.fillMaxSize().drawWithCache {
         val k = size.width / 528
         fun fits(l: List<String>) = (100 * 460 / l.maxOf { m.wide(it, 1.22f) }.coerceAtLeast(1f)).coerceAtMost(60f)
-        val lines = linesOf.getOrPut("card:$title") { Covers.breakLines(title, 3, ::fits).joinToString("\n") }.split('\n')
+        val lines = cachedLines("card:$title") { Covers.breakLines(title, 3, ::fits).joinToString("\n") }.split('\n')
         val pt = fits(lines)
         val style = type(20f, 800, true, 1.22f, 1f).copy(fontSize = (pt * k).toSp())
         val out = lines.asReversed().mapIndexed { n, l -> val r = m.measure(l, style, softWrap = false, maxLines = 1); r to Offset(34 * k, (size.height - 34 * k) - n * pt * 0.98f * k - r.firstBaseline) }

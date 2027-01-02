@@ -238,8 +238,7 @@ fun Modifier.tap(give: Float = 0.96f, label: String? = null, held: ((Rect) -> Un
         .pointerInput(holds) {
             detectTapGestures(
                 onPress = {
-                    first?.invoke()
-                    val j = scope.launch { kotlinx.coroutines.delay(40); v.animateTo(1f, tween(110)) }
+                    val j = scope.launch { kotlinx.coroutines.delay(40); first?.invoke(); v.animateTo(1f, tween(110)) }
                     tryAwaitRelease()
                     j.cancel()
                     scope.launch { if (v.value < 0.5f) v.animateTo(0.6f, tween(60)); v.animateTo(0f, springy(500f, 0.6f)) }

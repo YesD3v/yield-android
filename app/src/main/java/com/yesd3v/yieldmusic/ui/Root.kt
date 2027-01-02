@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,6 +38,7 @@ import com.yesd3v.yieldmusic.Open
 import com.yesd3v.yieldmusic.Tab
 import com.yesd3v.yieldmusic.View
 import com.yesd3v.yieldmusic.Yield
+import com.yesd3v.yieldmusic.play.Heard
 
 /** Back by one page, and the cover flies back to where it came from. */
 fun goBack() {
@@ -54,6 +57,7 @@ private class Place(val tab: Tab, val open: Open?, val deep: Int) {
 
 @Composable
 fun Root() {
+    DisposableEffect(Unit) { Heard.autoDemand = false; onDispose { Heard.autoDemand = true } }
     Colorful()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -63,7 +67,8 @@ fun Root() {
     // The clock and the battery at the top stay readable.
     val view = LocalView.current
     val activity = LocalActivity.current
-    val bright = light && Sheet.v.value < 0.5f && !(Yield.top?.let { it.view !is View.Shelf && it.view !is View.Setting } ?: false)
+    val underHalf by remember { derivedStateOf { Sheet.v.value < 0.5f } }
+    val bright = light && underHalf && !(Yield.top?.let { it.view !is View.Shelf && it.view !is View.Setting } ?: false)
     SideEffect { activity?.window?.let { w -> WindowCompat.getInsetsController(w, view).apply { isAppearanceLightStatusBars = bright; isAppearanceLightNavigationBars = light } } }
     // The background is made of what's open, or of what plays.
     val shown = Yield.top?.takeIf { !Yield.player }?.let { o -> if (o.view is View.Setting || o.view is View.Shelf) null else o.page?.image ?: o.image }

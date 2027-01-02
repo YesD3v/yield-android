@@ -52,6 +52,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
@@ -168,6 +169,21 @@ object Heard {
     @Volatile private var nowAt = 0L
     @Volatile var speed = 1f
     @Volatile var on = false
+    @Volatile var autoDemand: Boolean = true
+    private val watchers = AtomicInteger(0)
+
+    fun demand(delta: Int) {
+        if (delta == 0) return
+        while (true) {
+            val prev = watchers.get()
+            val next = (prev + delta).coerceAtLeast(0)
+            if (watchers.compareAndSet(prev, next)) {
+                if (prev == 0 && next > 0) reset()
+                return
+            }
+        }
+    }
+    internal val want: Boolean get() = on && (autoDemand || watchers.get() > 0)
 
     internal fun reset() { count = 0 }
     internal fun write(b: ByteBuffer, us: Long, channels: Int, encoding: Int, rate: Int) {
@@ -218,10 +234,10 @@ private class Tap(sink: AudioSink) : ForwardingAudioSink(sink) {
         super.configure(c)
     }
     override fun handleBuffer(b: ByteBuffer, us: Long, n: Int): Boolean {
-        if (us != last) { last = us; Heard.write(b, us, channels, encoding, rate) } // (one that wasn't taken whole comes again)
+        if (Heard.want && us != last) { last = us; Heard.write(b, us, channels, encoding, rate) } // (one that wasn't taken whole comes again)
         return super.handleBuffer(b, us, n)
     }
-    override fun getCurrentPositionUs(ended: Boolean) = super.getCurrentPositionUs(ended).also { if (it != AudioSink.CURRENT_POSITION_NOT_SET) Heard.clock(it) }
+    override fun getCurrentPositionUs(ended: Boolean) = super.getCurrentPositionUs(ended).also { if (Heard.want && it != AudioSink.CURRENT_POSITION_NOT_SET) Heard.clock(it) }
     override fun flush() { last = Long.MIN_VALUE; Heard.reset(); super.flush() }
 }
 
