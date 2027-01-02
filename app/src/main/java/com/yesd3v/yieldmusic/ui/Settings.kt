@@ -530,9 +530,9 @@ private fun AboutPage() {
     Column {
         Emblem()
         UpdateRows()
-        Group { DoRow(Icons.KOFI, "Support me on Ko-fi", t("Yield and everything else I make is free, and I don't earn anything from it")) { Yield.browse("https://ko-fi.com/yesd3v") } }
+        Group { DoRow(Icons.HEART_FULL, "Support me on Patreon", t("Yield is free for everybody. Your support gives me more time to work on it")) { Yield.browse("https://www.patreon.com/YesDev") } }
         Group {
-            DoRow(Icons.GLOBE, "Website", "yesd3v.github.io/yield") { Yield.browse("https://yesd3v.github.io/yield/") }
+            DoRow(Icons.GLOBE, "Website", "yesdev.net/yield") { Yield.browse("https://yesdev.net/yield/") }
             DoRow(Icons.DOCS, "License", t("The Yield License 3.0")) { Yield.go(View.Setting("license")) }
             DoRow(Icons.DOCS, "Third-party notices", t("What Yield is built with")) { Yield.go(View.Setting("notices")) }
             DoRow(Icons.OPEN, "Open the log", t("What happened lately, for when something doesn't work")) { Yield.go(View.Setting("log")) }
