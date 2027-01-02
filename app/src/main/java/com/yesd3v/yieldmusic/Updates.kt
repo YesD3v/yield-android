@@ -123,6 +123,9 @@ object Updates {
 
     // ---------------------------------------------------------------- looking
 
+    internal fun shouldAuto(appId: String, buildType: String, debug: Boolean) = appId == "com.yesd3v.yield" && buildType != "dev" && !debug
+    private val auto get() = shouldAuto(BuildConfig.APPLICATION_ID, BuildConfig.BUILD_TYPE, BuildConfig.DEBUG)
+
     /** When Yield opens: what came of an update that went in, one that's still here, and whether there's a newer one. */
     fun open() {
         val now = Store.load("updated.json")
@@ -134,11 +137,11 @@ object Updates {
             Yield.work({ dir.deleteRecursively() }) {}
             if (now["playing"].bool == true) Yield.later(900) { if (!Play.playing) Play.toggle() } // the song that was on carries on
         }
-        Yield.later(3000) { look(false) }
+        if (auto) Yield.later(3000) { look(false) }
     }
 
     /** Every now and then while Yield is open. */
-    fun watch() { if (looked > 0 && SystemClock.elapsedRealtime() - looked > 6 * 3600_000L) look(false) }
+    fun watch() { if (auto && looked > 0 && SystemClock.elapsedRealtime() - looked > 6 * 3600_000L) look(false) }
 
     fun look(asked: Boolean) {
         if (looking || step in listOf(Step.Getting, Step.Checking, Step.Installing)) return
@@ -351,7 +354,7 @@ object Updates {
 
 /** Hears from Android how an update went, and runs once more when Yield has been replaced by its new version, to open it again. */
 class UpdateReceiver : BroadcastReceiver() {
-    companion object { const val SAID = "com.yesd3v.yield.UPDATE" }
+    companion object { val SAID = "${BuildConfig.APPLICATION_ID}.UPDATE" }
 
     override fun onReceive(c: Context, i: Intent) {
         if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) return replaced(c)
@@ -372,7 +375,7 @@ class UpdateReceiver : BroadcastReceiver() {
         // Where Android doesn't let it open by itself, a tap here does.
         val n = NotificationManagerCompat.from(c)
         n.createNotificationChannel(androidx.core.app.NotificationChannelCompat.Builder("updated", NotificationManagerCompat.IMPORTANCE_HIGH).setName(t("Updates")).build())
-        runCatching { @Suppress("MissingPermission") n.notify(77, NotificationCompat.Builder(c, "updated").setSmallIcon(R.drawable.ic_notification).setContentTitle(tf("{0} is in", "Yield ${BuildConfig.VERSION_NAME}")).setContentText(t("Tap to open it")).setPriority(NotificationCompat.PRIORITY_HIGH)
+        runCatching { @Suppress("MissingPermission") n.notify(78, NotificationCompat.Builder(c, "updated").setSmallIcon(R.drawable.ic_notification).setContentTitle(tf("{0} is in", "Yield ${BuildConfig.VERSION_NAME}")).setContentText(t("Tap to open it")).setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(PendingIntent.getActivity(c, 7, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).setAutoCancel(true).setTimeoutAfter(120_000).build()) }
     }
 }

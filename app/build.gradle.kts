@@ -41,6 +41,7 @@ android {
         targetSdk = 36
         versionCode = ((parts[0] * 100 + parts[1]) * 100 + parts[2]) * 100 + (parts.getOrNull(3) ?: 0)
         versionName = version
+        manifestPlaceholders["appName"] = "@string/app_name"
     }
 
     // A key of its own, once there is one (keystore.properties, not in git). Until then it's this PC's debug key.
@@ -68,7 +69,10 @@ android {
             isShrinkResources = false
             versionNameSuffix = " dev"
             // A second copy next to the one that's used, with a library of its own: YIELD_BESIDE=pictures
-            System.getenv("YIELD_BESIDE")?.let { applicationIdSuffix = ".$it" }
+            System.getenv("YIELD_BESIDE")?.takeIf { it.isNotEmpty() }?.let {
+                applicationIdSuffix = ".$it"
+                manifestPlaceholders["appName"] = "Yield Dev"
+            }
             matchingFallbacks += "release"
         }
     }
