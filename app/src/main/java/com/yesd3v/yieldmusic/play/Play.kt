@@ -54,6 +54,13 @@ object Play : Engine.Listener {
     private var heardOne: Track? = null
     private var resumeAt = 0.0
     private var loaded = false
+    private var cachedContext: List<Map<String, Any?>>? = null
+    private var cachedOrder: List<Int>? = null
+    private var cachedUpNext: List<Map<String, Any?>>? = null
+    private var cachedHistory: List<Map<String, Any?>>? = null
+    private var cachedPicks: List<Int>? = null
+    private var cachedCurrentTrack: Track? = null
+    private var cachedCurrentJson: Map<String, Any?>? = null
 
     var current by mutableStateOf<Track?>(null)
         private set
@@ -130,6 +137,9 @@ object Play : Engine.Listener {
         list = ArrayList(songs)
         queued.clear()
         picks.clear()
+        cachedContext = null
+        cachedPicks = null
+        cachedUpNext = null
         pickedFrom = if (picked) 1 else Int.MAX_VALUE
         exhausted = false
         val first = from?.coerceAtMost(list.size - 1) ?: if (shuffle) fresh(list.indices.toList())[0] else 0
@@ -153,6 +163,7 @@ object Play : Engine.Listener {
 
     private fun arrange(first: Int) {
         order = ArrayList(list.indices.toList())
+        cachedOrder = null
         if (!shuffle) { at = first; return }
         order = ArrayList(fresh(order.filter { it != first }))
         order.add(0, first)
@@ -185,7 +196,7 @@ object Play : Engine.Listener {
         finding = null
         wanted = false
         looking = false
-        current?.takeIf { it !== t }?.let { c -> before.removeAll { it.key == c.key }; before.add(0, c); while (before.size > 50) before.removeAt(before.size - 1); again = false }
+        current?.takeIf { it !== t }?.let { c -> before.removeAll { it.key == c.key }; before.add(0, c); while (before.size > 50) before.removeAt(before.size - 1); cachedHistory = null; again = false }
         current = t
         heardOne = t
         loaded = true
@@ -242,26 +253,29 @@ object Play : Engine.Listener {
         if (songs.isEmpty()) return
         val what = if (songs.size == 1) "“${songs[0].title}”" else tf("{0} songs", songs.size)
         if (next) queued.addAll(0, songs) else queued.addAll(songs)
+        cachedUpNext = null
         Yield.done(tf(if (next) "{0} plays next" else "Queued {0}", what))
         if (current == null) skip(true) else changed()
     }
 
     fun play(c: Coming) {
-        if (c.queued) { if (c.at >= queued.size) return; start(queued.removeAt(c.at), 0.0, false) } else { val i = order.getOrNull(c.at) ?: return; at = c.at; start(list[i], 0.0, false) }
+        if (c.queued) { if (c.at >= queued.size) return; val s = queued.removeAt(c.at); cachedUpNext = null; start(s, 0.0, false) } else { val i = order.getOrNull(c.at) ?: return; at = c.at; start(list[i], 0.0, false) }
     }
 
     fun takeOut(c: Coming) {
         if (c.queued) {
             if (c.at >= queued.size) return
             val s = queued.removeAt(c.at)
+            cachedUpNext = null
             changed()
-            Yield.offer(tf("“{0}” is out of the queue. Undo?", s.title)) { queued.add(c.at.coerceAtMost(queued.size), s); changed() }
+            Yield.offer(tf("“{0}” is out of the queue. Undo?", s.title)) { queued.add(c.at.coerceAtMost(queued.size), s); cachedUpNext = null; changed() }
         } else {
             if (c.at <= at || c.at >= order.size) return
             val i = order.removeAt(c.at)
             val of = list
+            cachedOrder = null
             changed()
-            Yield.offer(tf("“{0}” is out of the queue. Undo?", list[i].title)) { if (list === of) { order.add(c.at.coerceIn(at + 1, order.size), i); changed() } }
+            Yield.offer(tf("“{0}” is out of the queue. Undo?", list[i].title)) { if (list === of) { order.add(c.at.coerceIn(at + 1, order.size), i); cachedOrder = null; changed() } }
         }
     }
 
@@ -276,27 +290,31 @@ object Play : Engine.Listener {
         while (order.size > at + 1) order.removeAt(order.size - 1)
         order.addAll(rest)
         queued = ArrayList(mine)
+        cachedOrder = null
+        cachedUpNext = null
         changed()
     }
 
     /** Songs turned down leave the queue too, if they were picked and not chosen by you. What's made with AI and hidden leaves it in any case: it doesn't play. */
     fun dropTurnedDown(r: Not.Rules) {
         val (now, n) = at to order.size + queued.size
-        queued.removeAll(Ai::hides)
+        if (queued.removeAll(Ai::hides)) cachedUpNext = null
         order = ArrayList(order.filterIndexed { p, i ->
             val stays = p == now || !Ai.hides(list[i]) && (p < now || i < pickedFrom && !isPick(list[i]) || !r.song(list[i]) && !(Yield.set.taste.useSkips && com.yesd3v.yieldmusic.data.Habits.now.out(list[i])))
             if (!stays && p < now) at--
             stays
         })
-        if (order.size + queued.size != n) changed()
+        if (order.size + queued.size != n) { cachedOrder = null; changed() }
     }
 
     fun clear() {
         val (q, rest, of) = Triple(queued, order.drop(at + 1), list)
         queued = ArrayList()
         order = ArrayList(order.take(at + 1))
+        cachedUpNext = null
+        cachedOrder = null
         changed()
-        Yield.offer(t("The queue is empty. Undo?")) { queued = q; if (list === of) order.addAll(rest); changed() }
+        Yield.offer(t("The queue is empty. Undo?")) { queued = q; cachedUpNext = null; if (list === of) { order.addAll(rest); cachedOrder = null }; changed() }
     }
 
     /** Off, shuffle, smart shuffle (songs like the list's mixed in), off again. */
@@ -311,7 +329,7 @@ object Play : Engine.Listener {
         val now = order.getOrNull(at.coerceAtLeast(0))?.let { list[it] }
         if (smart) {
             smart = false
-            if (picks.isNotEmpty()) { val p = picks; picks = HashSet(); list = ArrayList(list.filter { it.key !in p || it.key == now?.key }) }
+            if (picks.isNotEmpty()) { val p = picks; picks = HashSet(); list = ArrayList(list.filter { it.key !in p || it.key == now?.key }); cachedContext = null; cachedPicks = null }
         }
         shuffle = !shuffle
         if (list.isNotEmpty()) arrange(list.indexOfFirst { it.key == now?.key }.coerceAtLeast(0))
@@ -335,6 +353,9 @@ object Play : Engine.Listener {
                 if (n % every == every - 1 && found.hasNext()) { val s = found.next(); picks += s.key; list += s; order += list.size - 1 }
                 order += i
             }
+            cachedContext = null
+            cachedPicks = null
+            cachedOrder = null
             changed()
         }
     }
@@ -352,7 +373,7 @@ object Play : Engine.Listener {
 
     fun skip(byHand: Boolean) {
         if (sleepAfter && !byHand) { sleepAfter = false; stopHere(); return }
-        if (queued.isNotEmpty()) { byItself = true; return start(queued.removeAt(0), 0.0, false) }
+        if (queued.isNotEmpty()) { byItself = true; val s = queued.removeAt(0); cachedUpNext = null; return start(s, 0.0, false) }
         if (order.isEmpty()) return
         if (at + 1 < order.size) at++
         else if (repeat == Repeat.All) at = 0
@@ -380,6 +401,9 @@ object Play : Engine.Listener {
             exhausted = found.isEmpty()
             pickedFrom = minOf(pickedFrom, list.size)
             for (f in found) { list += f; order += list.size - 1 }
+            cachedContext = null
+            cachedPicks = null
+            cachedOrder = null
             if (wanted) { wanted = false; skip(false) } else changed()
         }
     }
@@ -446,7 +470,7 @@ object Play : Engine.Listener {
         if (repeat == Repeat.One) { Engine.tidy(); current?.let { took(it, 0.0) }; return }
         val t = Engine.player.currentMediaItem?.let { Engine.songs[it.mediaId] } ?: return
         if (sleepAfter) { sleepAfter = false; pause() }
-        if (queued.firstOrNull()?.key == t.key) queued.removeAt(0) else if (at + 1 < order.size) at++ else at = 0
+        if (queued.firstOrNull()?.key == t.key) { queued.removeAt(0); cachedUpNext = null } else if (at + 1 < order.size) at++ else at = 0
         Engine.tidy()
         came = true
         took(t, 0.0)
@@ -509,7 +533,7 @@ object Play : Engine.Listener {
     /** The next song that needs no search; the list goes on from there. */
     private fun nextKnown(): Track? {
         val q = queued.indexOfFirst(::stillPlays)
-        if (q >= 0) return queued.removeAt(q)
+        if (q >= 0) { val s = queued.removeAt(q); cachedUpNext = null; return s }
         val o = ((at + 1 until order.size) + if (repeat == Repeat.All) 0..at.coerceAtMost(order.size - 1) else IntRange.EMPTY).firstOrNull { stillPlays(list[order[it]]) } ?: return null
         at = o
         return list[order[o]]
@@ -522,7 +546,7 @@ object Play : Engine.Listener {
         val q = queued.indexOfFirst(Yield::isHere)
         val o = (at + 1 until order.size).firstOrNull { Yield.isHere(list[order[it]]) }
         stranded = true
-        if (q >= 0) { Yield.tell(t("No internet, so on to songs that are on this phone")); return start(queued.removeAt(q), 0.0, false) }
+        if (q >= 0) { Yield.tell(t("No internet, so on to songs that are on this phone")); val s = queued.removeAt(q); cachedUpNext = null; return start(s, 0.0, false) }
         if (o != null) { at = o; Yield.tell(t("No internet, so on to songs that are on this phone")); return start(list[order[o]], 0.0, false) }
         busy = false
         Yield.fail(t("No internet, and nothing else in the queue is on this phone. Paused"))
@@ -600,12 +624,17 @@ object Play : Engine.Listener {
     private fun saveSoon() { if (saving?.isActive != true) saving = Yield.later(1500) { save() } }
     fun save() {
         val c = current ?: return
-        val (l, o, a, q, b) = listOf(list.toList(), order.toList(), at, queued.toList(), before.toList())
+        val l = cachedContext ?: list.map { it.json() }.also { cachedContext = it }
+        val o = cachedOrder ?: order.toList().also { cachedOrder = it }
+        val a = at
+        val q = cachedUpNext ?: queued.map { it.json() }.also { cachedUpNext = it }
+        val b = cachedHistory ?: before.map { it.json() }.also { cachedHistory = it }
+        val cc = if (cachedCurrentTrack === c) cachedCurrentJson ?: c.json().also { cachedCurrentJson = it } else c.json().also { cachedCurrentTrack = c; cachedCurrentJson = it }
         val once = shuffleOnce
-        val (pos, sh, sm, re, pk) = listOf(position, shuffle, smart, repeat.ordinal, list.indices.filter { list[it].key in picks })
-        @Suppress("UNCHECKED_CAST")
+        val (pos, sh, sm, re) = listOf(position, shuffle, smart, repeat.ordinal)
+        val pk = cachedPicks ?: list.indices.filter { list[it].key in picks }.also { cachedPicks = it }
         Store.save("session.json") {
-            obj("Context" to (l as List<Track>).map { it.json() }, "Order" to o, "OrderPos" to a, "UpNext" to (q as List<Track>).map { it.json() }, "History" to (b as List<Track>).map { it.json() }, "Current" to c.json(),
+            obj("Context" to l, "Order" to o, "OrderPos" to a, "UpNext" to q, "History" to b, "Current" to cc,
                 "PositionSeconds" to pos, "Shuffle" to sh, "ShuffleOnce" to once, "SmartShuffle" to sm, "Picks" to pk, "Repeat" to re)
         }
     }
@@ -620,6 +649,7 @@ object Play : Engine.Listener {
         queued = ArrayList(Track.list(j["UpNext"]))
         before = ArrayList(Track.list(j["History"]))
         picks = j["Picks"].list.mapNotNullTo(HashSet()) { list.getOrNull(it.int ?: -1)?.key }
+        cachedContext = null; cachedOrder = null; cachedUpNext = null; cachedHistory = null; cachedPicks = null; cachedCurrentTrack = null; cachedCurrentJson = null
         shuffle = j["Shuffle"].bool ?: false
         smart = shuffle && j["SmartShuffle"].bool ?: false
         // (Up to 2027.1.1 it wasn't said where it came from, and it stayed on for good.)
@@ -647,46 +677,73 @@ object Stats {
     var plays by mutableStateOf(0L)
         private set
     private val songs = HashSet<String>()
+    private var songsList: List<String>? = null
     val songCount get() = songs.size
     private var open = false
+    @Synchronized
     private fun open() {
         if (open) return
         open = true
         val j = Store.load("listening-stats.json")
         since = j["Since"].str ?: ""; seconds = j["Seconds"].num ?: 0.0; plays = j["Plays"].long ?: 0
         j["Songs"].list.mapNotNullTo(songs) { it.str }
+        songsList = null
     }
     fun look() = open()
+    @Synchronized
     fun add(t: Track, at: Double, part: Double) {
         open()
         if (since.isEmpty()) since = Store.now()
         seconds += at
-        if (at >= 30 || part >= 0.5) { plays++; songs += t.key }
+        if (at >= 30 || part >= 0.5) { plays++; if (songs.add(t.key)) songsList = null }
         save()
     }
     private fun save() { val now = json(); Store.save("listening-stats.json") { now } }
     /** Songs that were heard on another device. `count`: their time isn't in here yet. */
+    @Synchronized
     fun heard(all: List<Listen>, count: Boolean) {
         open()
-        for (l in all) { if (count) seconds += l.seconds.coerceIn(0.0, 86_400.0); if (l.seconds >= 30 || l.fraction >= 0.5) { if (count) plays++; songs += l.key } }
-        save()
+        var dirty = false
+        for (l in all) {
+            val ds = l.seconds.coerceIn(0.0, 86_400.0)
+            if (count && ds > 0) { seconds += ds; dirty = true }
+            if (l.seconds >= 30 || l.fraction >= 0.5) {
+                if (count) { plays++; dirty = true }
+                if (songs.add(l.key)) { songsList = null; dirty = true }
+            }
+        }
+        if (dirty) save()
     }
+    @Synchronized
     fun atLeast(seconds: Double, plays: Long, since: String) {
         open()
-        this.seconds = maxOf(this.seconds, seconds); this.plays = maxOf(this.plays, plays)
-        if (since.length >= 10 && (this.since.isEmpty() || since < this.since)) this.since = since
-        save()
+        var dirty = false
+        if (seconds > this.seconds) { this.seconds = seconds; dirty = true }
+        if (plays > this.plays) { this.plays = plays; dirty = true }
+        if (since.length >= 10 && (this.since.isEmpty() || since < this.since)) { this.since = since; dirty = true }
+        if (dirty) save()
     }
-    fun json(): Map<String, Any?> { open(); return obj("Since" to since, "Seconds" to seconds, "Plays" to plays, "Songs" to songs.toList()) }
+    @Synchronized
+    fun json(): Map<String, Any?> {
+        open()
+        val list = songsList ?: songs.toList().also { songsList = it }
+        return obj("Since" to since, "Seconds" to seconds, "Plays" to plays, "Songs" to list)
+    }
     /** What was heard on another device. (The larger of the two: the same can come twice.) */
+    @Synchronized
     fun bring(j: Json) {
         open()
-        seconds = maxOf(seconds, j["Seconds"].num ?: 0.0); plays = maxOf(plays, j["Plays"].long ?: 0)
-        j["Since"].str?.takeIf { it.isNotEmpty() && (since.isEmpty() || it < since) }?.let { since = it }
-        j["Songs"].list.mapNotNullTo(songs) { it.str }
-        save()
+        var dirty = false
+        val s = j["Seconds"].num ?: 0.0
+        val p = j["Plays"].long ?: 0
+        if (s > seconds) { seconds = s; dirty = true }
+        if (p > plays) { plays = p; dirty = true }
+        j["Since"].str?.takeIf { it.isNotEmpty() && (since.isEmpty() || it < since) }?.let { since = it; dirty = true }
+        for (e in j["Songs"].list) e.str?.let { if (songs.add(it)) { songsList = null; dirty = true } }
+        if (dirty) save()
     }
-    fun put(j: Json) { open(); since = j["Since"].str ?: ""; seconds = j["Seconds"].num ?: 0.0; plays = j["Plays"].long ?: 0; songs.clear(); j["Songs"].list.mapNotNullTo(songs) { it.str }; save() }
+    @Synchronized
+    fun put(j: Json) { open(); since = j["Since"].str ?: ""; seconds = j["Seconds"].num ?: 0.0; plays = j["Plays"].long ?: 0; songs.clear(); j["Songs"].list.mapNotNullTo(songs) { it.str }; songsList = null; save() }
 }
 
 /** The lyrics of what's playing. */
@@ -704,25 +761,30 @@ object LyricsNow {
     private var ofLength = 0.0
     private var down = false
     private var job: Job? = null
+    private var translateJob: Job? = null
 
     val now get() = all.getOrNull(pick)
     val lines get() = now?.lines ?: emptyList()
 
     fun load(t: Track, length: Double) {
-        if (of == t.key && (length < 1 || kotlin.math.abs(ofLength - length) <= 1) && !down) return
+        val mine = t.localPath != null || Offline.has(t.key)
+        if (of == t.key && (length < 1 || kotlin.math.abs(ofLength - length) <= 1 || (mine && all.isNotEmpty() && LyricsFinder.isKept(t))) && !down) {
+            if (length >= 1) ofLength = length
+            return
+        }
         val same = of == t.key
         of = t.key
         ofLength = length
         job?.cancel()
-        if (!same) { all = emptyList(); pick = 0; translated = emptyList() }
+        if (!same) { translateJob?.cancel(); translateJob = null; translating = false; all = emptyList(); pick = 0; translated = emptyList() }
         if (length < 1) { busy = true; return } // (how long it is comes with the song)
         busy = all.isEmpty()
         down = false
-        val mine = t.localPath != null || Offline.has(t.key)
         job = Yield.work({
+            val kept = if (mine) LyricsFinder.kept(t)?.takeIf { it.isNotEmpty() } else null
+            if (kept != null) return@work kept
             val video = if (Net.gone) Yt.known(t) else runCatching { Yt.videoId(t) }.getOrNull()
-            if (mine) LyricsFinder.kept(t)?.let { return@work it }
-            LyricsFinder.fetch(t, length, video) { first -> Yield.scope.launchIf({ of == t.key && all.isEmpty() }) { all = listOf(first); busy = false } }.also { if (mine) LyricsFinder.keep(t, it) }
+            LyricsFinder.fetch(t, length, video) { first -> Yield.scope.launchIf({ of == t.key && all.isEmpty() }) { all = listOf(first); busy = false } }.also { if (mine && it.isNotEmpty()) LyricsFinder.keep(t, it) }
         }) { r ->
             if (of != t.key) return@work
             busy = false
@@ -733,7 +795,7 @@ object LyricsNow {
 
     fun missed() { if (down) Stage.current?.let { load(it, Stage.length) } }
     /** Nothing is on. */
-    fun forget() { job?.cancel(); of = ""; all = emptyList(); pick = 0; translated = emptyList(); busy = false; down = false }
+    fun forget() { job?.cancel(); translateJob?.cancel(); translateJob = null; translating = false; of = ""; all = emptyList(); pick = 0; translated = emptyList(); busy = false; down = false }
 
     /** Which of the lyrics found show: this song's own choice, else the place Settings says to look first. */
     private fun choose() { val want = Play.prefOf(Stage.current)?.from ?: Yield.set.lyricsFirst; pick = all.indexOfFirst { it.source == want }.coerceAtLeast(0) }
@@ -746,6 +808,8 @@ object LyricsNow {
         private set
     /** `asked`: somebody just switched it on, so they're told when there's nothing to translate. */
     fun translate(asked: Boolean = false) {
+        translateJob?.cancel()
+        translateJob = null
         translated = emptyList()
         translating = false
         if (!Yield.set.translateLyrics) return
@@ -753,8 +817,8 @@ object LyricsNow {
         if (texts.isEmpty()) return
         val (key, p, to) = Triple(of, pick, Yield.set.translateTo)
         translating = true
-        Yield.work({ LyricsFinder.translate(texts, to) }) { r ->
-            if (of != key || pick != p) return@work
+        translateJob = Yield.work({ LyricsFinder.translate(texts, to) }) { r ->
+            if (of != key || pick != p || Yield.set.translateTo != to || !Yield.set.translateLyrics) return@work
             translating = false
             translated = r.getOrDefault(emptyList()).mapIndexed { i, s -> if (squash(s) == squash(texts.getOrElse(i) { "" })) "" else s }
             if (!asked) return@work

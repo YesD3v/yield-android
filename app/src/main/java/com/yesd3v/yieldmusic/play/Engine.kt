@@ -39,7 +39,10 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.text.SubtitleParser
+import com.yesd3v.yieldmusic.data.Cache
 import com.yesd3v.yieldmusic.data.Links
+import com.yesd3v.yieldmusic.data.Local
+import com.yesd3v.yieldmusic.data.Offline
 import com.yesd3v.yieldmusic.data.SongFile
 import com.yesd3v.yieldmusic.data.Source
 import com.yesd3v.yieldmusic.data.Store
@@ -52,6 +55,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
@@ -115,7 +119,17 @@ class Effects : BaseAudioProcessor(), AudioProcessorChain {
         val s = if (float) null else b.asShortBuffer()
         fun one(i: Int) = f?.get(i) ?: (s!!.get(i) / 32768f)
         if (c < 3) for (i in 0 until frames) { d[o++] = one(i * c); d[o++] = one(i * c + c - 1) }
-        else for (i in 0 until frames) { val (l, r) = downmix(c) { one(i * c + it) }; d[o++] = l; d[o++] = r }
+        else for (i in 0 until frames) {
+            val base = i * c
+            var l = one(base)
+            var r = one(base + 1)
+            if (c != 4) { val mid = one(base + 2) * 0.707f; l += mid; r += mid }
+            var k = when { c == 4 -> 2; c == 5 -> 3; else -> 4 }
+            while (k + 1 < c) { l += one(base + k) * 0.707f; r += one(base + k + 1) * 0.707f; k += 2 }
+            if (k < c) { val b = one(base + k) * 0.5f; l += b; r += b }
+            d[o++] = l * 0.6f
+            d[o++] = r * 0.6f
+        }
         pending.grown(frames * 2)
         b.position(at + frames * inputAudioFormat.bytesPerFrame)
         into += frames
@@ -168,6 +182,21 @@ object Heard {
     @Volatile private var nowAt = 0L
     @Volatile var speed = 1f
     @Volatile var on = false
+    @Volatile var autoDemand: Boolean = true
+    private val watchers = AtomicInteger(0)
+
+    fun demand(delta: Int) {
+        if (delta == 0) return
+        while (true) {
+            val prev = watchers.get()
+            val next = (prev + delta).coerceAtLeast(0)
+            if (watchers.compareAndSet(prev, next)) {
+                if (prev == 0 && next > 0) reset()
+                return
+            }
+        }
+    }
+    internal val want: Boolean get() = on && (autoDemand || watchers.get() > 0)
 
     internal fun reset() { count = 0 }
     internal fun write(b: ByteBuffer, us: Long, channels: Int, encoding: Int, rate: Int) {
@@ -218,10 +247,10 @@ private class Tap(sink: AudioSink) : ForwardingAudioSink(sink) {
         super.configure(c)
     }
     override fun handleBuffer(b: ByteBuffer, us: Long, n: Int): Boolean {
-        if (us != last) { last = us; Heard.write(b, us, channels, encoding, rate) } // (one that wasn't taken whole comes again)
+        if (Heard.want && us != last) { last = us; Heard.write(b, us, channels, encoding, rate) } // (one that wasn't taken whole comes again)
         return super.handleBuffer(b, us, n)
     }
-    override fun getCurrentPositionUs(ended: Boolean) = super.getCurrentPositionUs(ended).also { if (it != AudioSink.CURRENT_POSITION_NOT_SET) Heard.clock(it) }
+    override fun getCurrentPositionUs(ended: Boolean) = super.getCurrentPositionUs(ended).also { if (Heard.want && it != AudioSink.CURRENT_POSITION_NOT_SET) Heard.clock(it) }
     override fun flush() { last = Long.MIN_VALUE; Heard.reset(); super.flush() }
 }
 
@@ -235,28 +264,39 @@ private class SongSource(private val context: Context) : BaseDataSource(true) {
     private var at = 0L
     private var left = 0L
     @Volatile private var closed = false
+    private var streamCompleted = false
 
     override fun open(spec: DataSpec): Long {
         uri = spec.uri
         closed = false
+        streamCompleted = false
         val song = Engine.songs[spec.uri.lastPathSegment] ?: throw IOException("that song isn't in the queue any more")
         transferInitializing(spec)
         when (val s = Yt.audio(song)) {
-            is Source.Whole -> if (s.path.startsWith("content:")) {
-                val d = DefaultDataSource(context, false)
-                other = d
-                return d.open(spec.buildUpon().setUri(Uri.parse(s.path)).build())
-            } else {
-                file = RandomAccessFile(s.path, "r")
-                left = file!!.length() - spec.position
+            is Source.Whole -> {
+                Engine.untrackStream(song.key)
+                if (Engine.isNetworkWake) Engine.post { Engine.updateWakeMode() }
+                if (s.path.startsWith("content:")) {
+                    val d = DefaultDataSource(context, false)
+                    other = d
+                    return d.open(spec.buildUpon().setUri(Uri.parse(s.path)).build())
+                } else {
+                    file = RandomAccessFile(s.path, "r")
+                    left = file!!.length() - spec.position
+                }
             }
             is Source.Coming -> {
+                Engine.trackStream(song.key, s.song)
                 val since = SystemClock.elapsedRealtime()
                 // On a slow connection a lead is built up first, so it doesn't stop again right away.
                 if (spec.position == 0L) while (!s.song.canStart(SystemClock.elapsedRealtime() - since)) {
                     s.song.failed?.let { throw it }
-                    if (Thread.interrupted()) throw IOException("closed")
-                    Thread.sleep(4)
+                    if (closed || Thread.interrupted()) throw IOException("closed")
+                    try { s.song.waitFor(s.song.available) { closed || Thread.currentThread().isInterrupted } } catch (_: InterruptedException) { throw IOException("closed") }
+                }
+                if (s.song.complete) {
+                    streamCompleted = true
+                    if (Engine.isNetworkWake) Engine.post { Engine.updateWakeMode() }
                 }
                 coming = s.song
                 file = RandomAccessFile(s.song.file, "r")
@@ -275,7 +315,12 @@ private class SongSource(private val context: Context) : BaseDataSource(true) {
         if (len == 0) return 0
         if (left <= 0) return C.RESULT_END_OF_INPUT
         var want = min(len.toLong(), left)
-        coming?.let { c -> want = min(want, c.waitFor(at) { closed || Thread.currentThread().isInterrupted }.also { if (it < 0) return C.RESULT_END_OF_INPUT }) }
+        coming?.let { c ->
+            want = min(want, c.waitFor(at) { closed || Thread.currentThread().isInterrupted }.also {
+                if (c.complete && !streamCompleted) { streamCompleted = true; Engine.post { Engine.updateWakeMode() } }
+                if (it < 0) return C.RESULT_END_OF_INPUT
+            })
+        }
         val n = file!!.read(b, off, want.toInt())
         if (n < 0) return C.RESULT_END_OF_INPUT
         at += n
@@ -286,6 +331,7 @@ private class SongSource(private val context: Context) : BaseDataSource(true) {
     override fun getUri() = uri
     override fun close() {
         closed = true
+        if (!streamCompleted && coming?.complete == true) { streamCompleted = true; Engine.post { Engine.updateWakeMode() } }
         other?.close(); other = null
         file?.close()
         if (file != null) { file = null; transferEnded() }
@@ -297,8 +343,10 @@ private class SongSource(private val context: Context) : BaseDataSource(true) {
 @UnstableApi
 object Engine {
     val songs = ConcurrentHashMap<String, Track>()
+    private val activeStreams = ConcurrentHashMap<String, SongFile>()
     private val numbers = AtomicLong()
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var wakeMode = C.WAKE_MODE_LOCAL
     lateinit var player: ExoPlayer
         private set
     val effects = Effects()
@@ -342,12 +390,12 @@ object Engine {
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 40_000, 120, 900).setPrioritizeTimeOverSizeThresholds(true).build())
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setSeekParameters(SeekParameters.EXACT)
             .build()
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) listener.onNext()
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) { listener.onNext(); updateWakeMode() }
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) listener.onEnded()
@@ -375,9 +423,34 @@ object Engine {
             .setArtworkUri(Links.cover(t)?.let { if (it.startsWith("/")) Uri.fromFile(File(it)) else Uri.parse(it) }).setDurationMs((t.duration * 1000).toLong().takeIf { it > 0 }).setIsPlayable(true).setIsBrowsable(false).build()).build()
     }
 
+    internal val isNetworkWake get() = wakeMode == C.WAKE_MODE_NETWORK
+    internal fun trackStream(key: String, song: SongFile) { activeStreams[key] = song }
+    internal fun untrackStream(key: String) { activeStreams.remove(key) }
+
+    internal fun needsNetwork(t: Track): Boolean {
+        if (t.localPath != null || t.title.isBlank()) return false
+        if (Local.better(t) != null || Offline.has(t.key)) return false
+        if (Yt.known(t)?.let(Cache::has) == true) return false
+        if (activeStreams[t.key]?.let { it.complete && it.failed == null } == true) return false
+        return true
+    }
+
+    internal fun updateWakeMode() {
+        if (!ready) return
+        var net = false
+        val from = player.currentMediaItemIndex.coerceAtLeast(0)
+        for (i in from until player.mediaItemCount) {
+            val t = songs[player.getMediaItemAt(i).mediaId]
+            if (t != null && needsNetwork(t)) { net = true; break }
+        }
+        val mode = if (net) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL
+        if (wakeMode != mode) { wakeMode = mode; player.setWakeMode(mode) }
+    }
+
     private fun forget() {
         val here = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
         songs.keys.retainAll(here)
+        activeStreams.keys.retainAll(songs.values.mapTo(HashSet()) { it.key })
     }
 
     /** Plays this song now. If it's the one that's ready to come next, it starts at once. */
@@ -393,22 +466,24 @@ object Engine {
         }
         player.playWhenReady = !paused
         forget()
+        updateWakeMode()
     }
 
     /** What comes after this song. */
     fun next(t: Track?) {
         val at = player.currentMediaItemIndex + 1
         if (player.mediaItemCount == 0) return
-        if (at < player.mediaItemCount && t != null && songs[player.getMediaItemAt(at).mediaId]?.key == t.key) return
+        if (at < player.mediaItemCount && t != null && songs[player.getMediaItemAt(at).mediaId]?.key == t.key) { updateWakeMode(); return }
         if (at < player.mediaItemCount) player.removeMediaItems(at, player.mediaItemCount)
         if (t != null) player.addMediaItem(item(t))
         forget()
+        updateWakeMode()
     }
 
     /** What played before this song is let go of (after the next one took over by itself). */
-    fun tidy() { if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex); forget() }
+    fun tidy() { if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex); forget(); updateWakeMode() }
 
-    fun stop() { player.stop(); player.clearMediaItems(); songs.clear() }
+    fun stop() { player.stop(); player.clearMediaItems(); songs.clear(); activeStreams.clear(); updateWakeMode() }
 
     fun setFx(fx: Fx) {
         effects.fx = fx
