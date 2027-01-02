@@ -48,6 +48,7 @@ import com.yesd3v.yieldmusic.Releases
 import com.yesd3v.yieldmusic.View
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.Cache
+import com.yesd3v.yieldmusic.data.Covers
 import com.yesd3v.yieldmusic.data.Explore
 import com.yesd3v.yieldmusic.data.Home
 import com.yesd3v.yieldmusic.data.Lang
@@ -289,7 +290,15 @@ fun keepPicture(uri: android.net.Uri, name: String, then: (String) -> Unit) = Yi
     val b = c.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it, null, o) } ?: error("not a picture")
     val n = minOf(b.width, b.height)
     val sq = android.graphics.Bitmap.createBitmap(b, (b.width - n) / 2, (b.height - n) / 2, n, n)
-    to.outputStream().use { sq.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+    try {
+        try {
+            to.outputStream().use { sq.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        } catch (t: Throwable) { to.delete(); throw t }
+    } finally {
+        if (sq !== b) sq.recycle()
+        b.recycle()
+    }
+    if (name == "mix") dir.listFiles()?.forEach { if (it.name.startsWith("mix-") && it.name != to.name) it.delete() }
     to.path
 }) { r -> r.onSuccess(then).onFailure { Yield.fail(t("That picture couldn't be read"), it) } }
 
@@ -495,8 +504,7 @@ private val STEPS = listOf(0, 100, 250, 300, 500, 1024, 2048, 5120, 10240, 20480
 private fun StoragePage() {
     var sizes by remember { mutableStateOf(LongArray(3)) }
     var again by remember { mutableStateOf(0) }
-    Downloads.version
-    LaunchedEffect(again, Downloads.version) { Yield.work({ longArrayOf(Offline.size(), Cache.size(), File(Yield.context.cacheDir, "images").walk().filter { it.isFile }.sumOf { it.length() }) }) { r -> r.onSuccess { sizes = it } } }
+    LaunchedEffect(again) { Yield.work({ longArrayOf(Offline.size(), Cache.size(), File(Yield.context.cacheDir, "images").walk().filter { it.isFile }.sumOf { it.length() } + Covers.size()) }) { r -> r.onSuccess { sizes = it } } }
     val s = Yield.set
     val colors = LocalColors.current
     val kept = Offline.count
@@ -519,7 +527,7 @@ private fun StoragePage() {
         Group("Song cache") {
             SetRow(Icons.HISTORY, t("Recently played songs"), if (s.cacheLimitMb <= 0) t("Off: songs are only on the phone while they play") else tf("{0} of {1} · keeps the songs you play most and the next one up", sized(sizes[1]), sized(s.cacheLimitMb * (1L shl 20)))) { SureButton(t("Clear"), t("Clear it?")) { Cache.clear(); again++; Yield.done(t("Song cache cleared")) } }
             SlideRow(Icons.STORAGE, "Maximum size", "More lets the songs you replay start instantly", STEPS.indexOfFirst { it >= s.cacheLimitMb }.coerceAtLeast(0).toDouble(), 0.0, (STEPS.size - 1).toDouble(), 1.0, { if (it == 0.0) t("Off") else sized(STEPS[it.toInt()] * (1L shl 20)) }, { again++ }) { Yield.change { copy(cacheLimitMb = STEPS[it.toInt()]) } }
-            SetRow(Icons.PICTURE, t("Covers"), t("Kept on disk so pages open faster")) { SureButton(t("Clear"), t("Clear it?")) { coil3.SingletonImageLoader.get(Yield.context).let { l -> l.memoryCache?.clear(); Yield.work({ l.diskCache?.clear() }) { again++ } }; Yield.done(t("Covers cleared")) } }
+            SetRow(Icons.PICTURE, t("Covers"), t("Kept on disk so pages open faster")) { SureButton(t("Clear"), t("Clear it?")) { coil3.SingletonImageLoader.get(Yield.context).let { l -> l.memoryCache?.clear(); Yield.work({ l.diskCache?.clear(); Covers.clear() }) { again++ } }; Yield.done(t("Covers cleared")) } }
         }
     }
 }

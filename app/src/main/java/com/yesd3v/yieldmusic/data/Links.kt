@@ -243,18 +243,40 @@ object Links {
 
     // ---------------------------------------------------------------- covers of Spotify's songs
 
-    val covers: ConcurrentHashMap<String, String> by lazy { ConcurrentHashMap<String, String>().apply { Store.load("covers.json").map.forEach { (k, v) -> if (v is String) put(k, v) } } }
+    private const val MAX_COVERS = 4000
+    private val coverOrder = LinkedHashMap<String, Boolean>(64, 0.75f, true)
+    val covers: ConcurrentHashMap<String, String> by lazy {
+        ConcurrentHashMap<String, String>().apply {
+            synchronized(coverOrder) {
+                Store.load("covers.json").map.forEach { (k, v) -> if (v is String) { put(k, v); coverOrder[k] = true } }
+                trimCovers(this)
+            }
+        }
+    }
+    private fun trimCovers(map: ConcurrentHashMap<String, String>) {
+        if (coverOrder.size <= MAX_COVERS) return
+        val it = coverOrder.keys.iterator()
+        while (coverOrder.size > MAX_COVERS && it.hasNext()) { val k = it.next(); it.remove(); map.remove(k) }
+    }
     /** Covers another device of the same person has found already. */
-    fun learn(j: Json) { j.map.forEach { (k, v) -> if (v is String && v.startsWith("https://")) covers.putIfAbsent(k, v) }; Store.save("covers.json") { covers.toMap() } }
+    fun learn(j: Json) {
+        val m = covers
+        synchronized(coverOrder) {
+            j.map.forEach { (k, v) -> if (v is String && v.startsWith("https://") && m.putIfAbsent(k, v) == null) coverOrder[k] = true }
+            trimCovers(m)
+        }
+        Store.save("covers.json") { m.toMap() }
+    }
 
     /** A song's cover: its own, or the one found for it. */
-    fun cover(t: Track): String? = t.image ?: t.spotifyId?.let { covers[it] }
+    fun cover(t: Track): String? = t.image ?: t.spotifyId?.let { id -> covers[id]?.also { synchronized(coverOrder) { coverOrder[id] } } }
 
     fun findCover(id: String): String? {
-        covers[id]?.let { return it }
+        covers[id]?.let { synchronized(coverOrder) { coverOrder[id] }; return it }
         val u = Net.json("https://open.spotify.com/oembed?url=https://open.spotify.com/track/$id")["thumbnail_url"].str ?: return null
-        covers[id] = u
-        Store.save("covers.json") { covers.toMap() }
+        val m = covers
+        synchronized(coverOrder) { m[id] = u; coverOrder[id] = true; trimCovers(m) }
+        Store.save("covers.json") { m.toMap() }
         return u
     }
 

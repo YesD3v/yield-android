@@ -21,9 +21,17 @@ import kotlin.math.min
 class Once<K : Any, V>(private val life: Long) {
     private class Slot<V>(val answer: CompletableFuture<V>, val at: Long)
     private val slots = ConcurrentHashMap<K, Slot<V>>()
+    @Volatile private var swept = 0L
+
+    private fun sweep(now: Long) {
+        swept = now
+        for ((k, s) in slots) if (s.answer.isDone && now - s.at >= life) slots.remove(k, s)
+    }
 
     fun get(key: K, work: () -> V): V {
-        val mine = Slot(CompletableFuture<V>(), System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        if (slots.size > 32 || now - swept >= life) sweep(now)
+        val mine = Slot(CompletableFuture<V>(), now)
         val there = slots.compute(key) { _, old -> if (old != null && mine.at - old.at < life) old else mine }!!
         if (there === mine) {
             try { mine.answer.complete(work()) } catch (e: Throwable) { slots.remove(key, mine); mine.answer.completeExceptionally(e) }
@@ -31,10 +39,26 @@ class Once<K : Any, V>(private val life: Long) {
         try { return there.answer.get() } catch (e: ExecutionException) { throw e.cause ?: e }
     }
     /** What's worked out already. */
-    fun ready(key: K): V? = slots[key]?.takeIf { System.currentTimeMillis() - it.at < life }?.answer?.takeIf { it.isDone && !it.isCompletedExceptionally }?.get()
+    fun ready(key: K): V? {
+        val s = slots[key] ?: return null
+        if (System.currentTimeMillis() - s.at >= life) { if (s.answer.isDone) slots.remove(key, s); return null }
+        return s.answer.takeIf { it.isDone && !it.isCompletedExceptionally }?.get()
+    }
     fun forget(key: K) { slots.remove(key) }
     fun clear() = slots.clear()
     fun keep(which: (K, V?) -> Boolean) { for ((k, s) in slots) if (!which(k, s.answer.takeIf { it.isDone && !it.isCompletedExceptionally }?.get())) slots.remove(k, s) }
+}
+
+/** Thread-safe bounded LRU map. */
+internal class Lru<K : Any, V : Any>(private val max: Int) {
+    private val map = object : LinkedHashMap<K, V>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?) = size > max
+    }
+    @Synchronized operator fun get(k: K): V? = map[k]
+    @Synchronized fun put(k: K, v: V): V? = map.put(k, v)
+    @Synchronized operator fun set(k: K, v: V) { map[k] = v }
+    @Synchronized fun putIfAbsent(k: K, v: V): V? = map.putIfAbsent(k, v)
+    @Synchronized fun snapshot(): Map<K, V> = LinkedHashMap(map)
 }
 
 enum class Quality { High, Normal, Saver }
@@ -79,8 +103,8 @@ class SongFile(val id: String, val length: Long, val extension: String, seconds:
                 if (System.nanoTime() - since > 300_000_000_000) throw Trouble.Down("nothing came for five minutes")
                 more.awaitNanos(50_000_000)
             }
+            return available - at
         }
-        return available - at
     }
 
     /** Enough is in to start, and at this speed the rest arrives before the music needs it. A slow connection builds up a lead first. */
@@ -269,10 +293,10 @@ object Yt {
     private val quick = Once<String, List<Stream>>(3600_000L)
     private val songs = Once<String, SongFile>(24 * 3600_000L)
     private val matching = Once<String, String>(1000)
-    private val matches by lazy { words("matches-v4.json") }
+    private val matches by lazy { Lru<String, String>(5000).apply { Store.load("matches-v4.json").map.forEach { (k, v) -> if (v is String) put(k, v) } } }
     /** Uploads picked by hand, by song key. */
     val picked by lazy { words("picked.json") }
-    private val loudness by lazy { ConcurrentHashMap<String, Double>().apply { Store.load("loudness.json").map.forEach { (k, v) -> (v as? Number)?.let { put(k, it.toDouble()) } } } }
+    private val loudness by lazy { Lru<String, Double>(5000).apply { Store.load("loudness.json").map.forEach { (k, v) -> (v as? Number)?.let { put(k, it.toDouble()) } } } }
     @Volatile private var visitor: String? = null
     @Volatile private var speed = 0.0
     @Volatile private var keep = emptySet<String>()
@@ -293,7 +317,7 @@ object Yt {
     fun pace(t: Track): Long = if (known(t)?.let { Cache.has(it) || songs.ready(it) != null } == true) 0 else lookups.wait(clock()) ?: 0
 
     @Volatile var quality = Quality.High
-        set(q) { if (field != q) { field = q; songs.clear() } }
+        set(q) { if (field != q) { field = q; songs.keep { id, s -> if (id !in keep && !held.containsKey(id) && s != null && s.complete) s.drop(); false } } }
 
     private fun words(name: String) = ConcurrentHashMap<String, String>().apply { Store.load(name).map.forEach { (k, v) -> if (v is String) put(k, v) } }
 
@@ -316,7 +340,7 @@ object Yt {
     private fun learnLoudness(id: String, v: Json) {
         val c = v.at("/playerConfig/audioConfig")
         val l = c["trackAbsoluteLoudnessLkfs"].num ?: c["loudnessDb"].num?.minus(14) ?: return
-        if (loudness.put(id, l) == null) Store.save("loudness.json") { loudness.toMap() }
+        if (loudness.put(id, l) == null) Store.save("loudness.json") { loudness.snapshot() }
     }
 
     @Synchronized
@@ -500,29 +524,41 @@ object Yt {
     private fun finish(song: SongFile) {
         val since = System.currentTimeMillis()
         var tries = 0
-        while (!song.complete) {
-            val e = try {
-                // The very same file at the usual address has the same size.
-                val same = streams(song.id).firstOrNull { it.length == song.length && it.extension == song.extension } ?: other("YouTube doesn't offer the rest of this file")
-                fetch(same.url, song, song.length, LOOKUP_AGENT)
-                break
-            } catch (e: IOException) { e }
-            if (e is Skipped) {
-                songs.forget(song.id)
-                song.fail(e)
-                return song.drop()
+        var ok = false
+        try {
+            while (!song.complete) {
+                val e = try {
+                    // The very same file at the usual address has the same size.
+                    val same = streams(song.id).firstOrNull { it.length == song.length && it.extension == song.extension } ?: other("YouTube doesn't offer the rest of this file")
+                    fetch(same.url, song, song.length, LOOKUP_AGENT)
+                    break
+                } catch (e: IOException) { e }
+                if (e is Skipped) {
+                    songs.forget(song.id)
+                    song.fail(e)
+                    return
+                }
+                Store.log("songs: ${song.id}: stopped at ${song.available / 1024} of ${song.length / 1024} KB: ${e.message}")
+                streams.forget(song.id)
+                val waits = e is Trouble.Down && System.currentTimeMillis() - since < if (Net.gone) 10_000 else 300_000
+                if (!waits) tries++
+                if (tries >= 3 || e is Trouble.Refused || e is Trouble.NoRoom) {
+                    songs.forget(song.id)
+                    song.fail(e)
+                    return
+                }
+                Thread.sleep(if (waits) 2000 else 700)
             }
-            Store.log("songs: ${song.id}: stopped at ${song.available / 1024} of ${song.length / 1024} KB: ${e.message}")
-            streams.forget(song.id)
-            val waits = e is Trouble.Down && System.currentTimeMillis() - since < if (Net.gone) 10_000 else 300_000
-            if (!waits) tries++
-            if (tries >= 3 || e is Trouble.Refused || e is Trouble.NoRoom) {
+            ok = true
+        } finally {
+            if (!ok) {
                 songs.forget(song.id)
-                return song.fail(e)
+                if (song.failed == null) song.fail(IOException("stopped"))
+                song.drop()
             }
-            Thread.sleep(if (waits) 2000 else 700)
         }
         Cache.keep(song)
+        if (song.id !in keep && !held.containsKey(song.id)) song.drop()
         release()
     }
 
@@ -550,22 +586,22 @@ object Yt {
     fun videoId(t: Track): String {
         known(t)?.let { return it }
         return matching.get(t.key) {
-            findVideo(t).also { matches[t.key] = it; Store.save("matches-v4.json") { matches.toMap() } }
+            findVideo(t).also { matches[t.key] = it; Store.save("matches-v4.json") { matches.snapshot() } }
         }
     }
 
     /** The video a song plays, if that's known already. */
-    fun matched(): Map<String, String> = matches.toMap()
-    fun loud(): Map<String, Double> = loudness.toMap()
+    fun matched(): Map<String, String> = matches.snapshot()
+    fun loud(): Map<String, Double> = loudness.snapshot()
     /** What another device of the same person knows already: which video a song is, which one was picked by hand, and how loud they are. What's known here stays. */
     fun learn(m: Json, p: Json, l: Json) {
         fun videos(j: Json) = j.map.filterValues { v -> v is String && v.length in 1..20 && v.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' } }
         videos(m).forEach { (k, v) -> matches.putIfAbsent(k, v as String) }
         videos(p).forEach { (k, v) -> picked.putIfAbsent(k, v as String) }
         l.map.forEach { (k, v) -> (v as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { loudness.putIfAbsent(k, it) } }
-        Store.save("matches-v4.json") { matches.toMap() }
+        Store.save("matches-v4.json") { matches.snapshot() }
         Store.save("picked.json") { picked.toMap() }
-        Store.save("loudness.json") { loudness.toMap() }
+        Store.save("loudness.json") { loudness.snapshot() }
     }
 
     fun known(t: Track): String? = picked[t.key] ?: t.youtubeId?.takeIf { t.spotifyId == null } ?: matches[t.key]
@@ -629,7 +665,7 @@ object Yt {
         val all = candidates(t, title).sortedByDescending { it.second }.map { it.first }
         val known = matches[t.key]
         val best = known ?: all.firstOrNull { it.isSong(t, title) }?.id
-        if (best != null && known == null) { matches[t.key] = best; Store.save("matches-v4.json") { matches.toMap() } }
+        if (best != null && known == null) { matches[t.key] = best; Store.save("matches-v4.json") { matches.snapshot() } }
         val doubt = if (best == null) t("Not found. These come closest") else all.firstOrNull { it.id == best }?.doubt(t)
         return Triple(best, doubt, all.sortedWith(compareBy({ it.id != best }, { !it.titleFits(title) })))
     }

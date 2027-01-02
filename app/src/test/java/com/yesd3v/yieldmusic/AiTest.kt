@@ -133,4 +133,23 @@ class AiTest {
         val t = Taste(aiHide = false, aiTag = false, aiList = true)
         assertEquals(t, Taste.read(Json.parse(Json.write(t.json()))))
     }
+
+    @Test fun madeStaysWhenNotNoneAndSeenAreBounded() {
+        val k = Ai.Known()
+        val labeled = song("aiVideo1", "UCai")
+        assertTrue(k.learn(labeled, "aiVideo1", true, 100))
+        for (i in 0 until 8_050) k.learn(Track("Song $i", "Artist $i", artistId = "UC$i", albumId = "AL$i"), "vid$i", false, 100 + (i % 10))
+        assertTrue("aiVideo1" in k.made)
+        assertEquals(Says.YouTube, k.song(labeled, "aiVideo1"))
+        assertTrue(k.not.size <= 6000)
+        assertTrue(k.none.size <= 8000)
+
+        val line = Ai.Line()
+        val active = "waitingVideo"
+        line.see(active)
+        line.waiting.add(Ai.Wait(active, song(active, "UCactive"), true))
+        for (i in 0 until 2_100) line.see("seen$i")
+        assertTrue(line.seen.size <= 2000)
+        assertTrue(active in line.seen)
+    }
 }

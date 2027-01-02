@@ -46,15 +46,45 @@ object Covers {
 
     // ---------------------------------------------------------------- pictures from elsewhere
 
-    private fun place(url: String) = File(Store.local, "covers").let { File(it, MessageDigest.getInstance("SHA-1").digest(url.encodeToByteArray()).joinToString("") { b -> "%02x".format(b) }) }
+    private const val MAX_FILES = 1000
+    private const val MAX_BYTES = 32L shl 20
+    private val dir get() = File(Store.local, "covers")
+    private fun place(url: String) = File(dir, MessageDigest.getInstance("SHA-1").digest(url.encodeToByteArray()).joinToString("") { b -> "%02x".format(b) })
+
+    fun size(): Long = dir.listFiles()?.filter { !it.name.endsWith(".tmp") }?.sumOf { it.length() } ?: 0L
+    fun clear() { dir.listFiles()?.forEach { it.delete() } }
+
+    private fun trim(d: File, keepName: String) {
+        val all = d.listFiles() ?: return
+        val now = System.currentTimeMillis()
+        var bytes = 0L
+        val files = ArrayList<File>(all.size)
+        for (f in all) {
+            if (f.name.endsWith(".tmp")) { if (now - f.lastModified() > 60_000) f.delete() }
+            else { bytes += f.length(); files += f }
+        }
+        if (files.size <= MAX_FILES && bytes <= MAX_BYTES) return
+        var count = files.size
+        for (f in files.sortedBy { it.lastModified() }) {
+            if (count <= MAX_FILES && bytes <= MAX_BYTES) break
+            if (f.name == keepName) continue
+            bytes -= f.length()
+            if (f.delete()) count--
+        }
+    }
 
     fun bytes(url: String): ByteArray? {
         if (url.isEmpty()) return null
         if (!url.startsWith("http")) return runCatching { File(url.removePrefix("file://")).readBytes() }.getOrNull()
         val f = place(url)
-        if (f.exists()) return runCatching { f.readBytes() }.getOrNull()
+        if (f.exists()) return runCatching { f.readBytes().also { f.setLastModified(System.currentTimeMillis()) } }.getOrNull()
         val b = runCatching { Net.bytes(url) }.getOrNull()?.takeIf { it.size > 100 } ?: return null
-        runCatching { f.parentFile!!.mkdirs(); File(f.path + ".tmp").let { t -> t.writeBytes(b); t.renameTo(f) } }
+        runCatching {
+            val d = f.parentFile!!.apply { mkdirs() }
+            val t = File(f.path + ".tmp")
+            try { t.writeBytes(b); if (!t.renameTo(f)) { f.delete(); t.renameTo(f) } } finally { t.delete() }
+            trim(d, f.name)
+        }
         return b
     }
 
@@ -66,12 +96,17 @@ object Covers {
         o.inJustDecodeBounds = false
         o.inSampleSize = max(1, Integer.highestOneBit(max(1, min(o.outWidth, o.outHeight) / size)))
         o.inPreferredConfig = Bitmap.Config.ARGB_8888
-        var m = BitmapFactory.decodeByteArray(b, 0, b.size, o) ?: return null
-        val k = size.toFloat() / min(m.width, m.height)
-        if (k < 0.99f) m = Bitmap.createScaledBitmap(m, max(1, Math.round(m.width * k)), max(1, Math.round(m.height * k)), true)
-        val d = IntArray(m.width * m.height)
-        m.getPixels(d, 0, m.width, 0, 0, m.width, m.height)
-        return Pixels(d, m.width, m.height)
+        val original = BitmapFactory.decodeByteArray(b, 0, b.size, o) ?: return null
+        val k = size.toFloat() / min(original.width, original.height)
+        val scaled = if (k < 0.99f) Bitmap.createScaledBitmap(original, max(1, Math.round(original.width * k)), max(1, Math.round(original.height * k)), true) else original
+        return try {
+            val d = IntArray(scaled.width * scaled.height)
+            scaled.getPixels(d, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+            Pixels(d, scaled.width, scaled.height)
+        } finally {
+            if (scaled !== original) scaled.recycle()
+            original.recycle()
+        }
     }
 
     /** A picture boiled down to one brightness per dot, and its main hue. */
@@ -268,23 +303,25 @@ object Covers {
         val (w, h) = COLUMNS * FINE to ROWS * FINE
         val face = pictures() ?: return null
         val m = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(m).apply { drawColor(-0x1000000); translate(w * 0.71f, h * 0.44f); rotate(-7f) }
-        val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1; typeface = face; textSize = 100f }
-        fun fit(pw: Float, ph: Float) = min(h * 0.82f / ph, w * 0.56f / pw)
-        if (picture == "star") {
-            val black = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -0x1000000 }
-            fit(141.4f, 141.4f).let { c.scale(it, it) }
-            for ((r, p) in listOf(50f to white, 41f to black, 26f to white, 19f to black)) repeat(2) { n -> c.save(); c.rotate(45f * n); c.drawRect(-r, -r, r, r, p); c.restore() }
-            c.drawCircle(0f, 0f, 8f, white)
-        } else {
-            val b = Rect()
-            white.getTextBounds(picture, 0, picture.length, b)
-            if (b.isEmpty) return null
-            fit(b.width().toFloat(), b.height().toFloat()).let { c.scale(it, it) }
-            c.drawText(picture, -b.exactCenterX(), -b.exactCenterY(), white)
-        }
         val px = IntArray(w * h)
-        m.getPixels(px, 0, w, 0, 0, w, h)
+        try {
+            val c = Canvas(m).apply { drawColor(-0x1000000); translate(w * 0.71f, h * 0.44f); rotate(-7f) }
+            val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1; typeface = face; textSize = 100f }
+            fun fit(pw: Float, ph: Float) = min(h * 0.82f / ph, w * 0.56f / pw)
+            if (picture == "star") {
+                val black = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -0x1000000 }
+                fit(141.4f, 141.4f).let { c.scale(it, it) }
+                for ((r, p) in listOf(50f to white, 41f to black, 26f to white, 19f to black)) repeat(2) { n -> c.save(); c.rotate(45f * n); c.drawRect(-r, -r, r, r, p); c.restore() }
+                c.drawCircle(0f, 0f, 8f, white)
+            } else {
+                val b = Rect()
+                white.getTextBounds(picture, 0, picture.length, b)
+                if (b.isEmpty) return null
+                fit(b.width().toFloat(), b.height().toFloat()).let { c.scale(it, it) }
+                c.drawText(picture, -b.exactCenterX(), -b.exactCenterY(), white)
+            }
+            m.getPixels(px, 0, w, 0, 0, w, h)
+        } finally { m.recycle() }
         val line = FloatArray(w * h) { (px[it] and 255) / 255f }
         // What can't be reached from the edge is inside the picture.
         val outside = BooleanArray(w * h)

@@ -7,6 +7,10 @@ import androidx.compose.runtime.Immutable
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -330,14 +334,47 @@ object LyricsFinder {
         return if (text.isBlank()) null else Lyrics("YouTube Music", 2, plain(text))
     }
 
+    private const val MAX_KEPT_FILES = 2000
+    private const val MAX_KEPT_BYTES = 32L shl 20
+    private val pool = ThreadPoolExecutor(4, 4, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r -> Thread(r, "lyrics").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+    private val active = AtomicReference<CompletableFuture<*>?>(null)
+
     /** Where a downloaded song's lyrics are kept, to have them without the internet. */
     private fun keptFile(t: Track) = File(File(Store.data, "lyrics"), MessageDigest.getInstance("SHA-1").digest(t.key.encodeToByteArray()).take(8).joinToString("") { "%02x".format(it) } + ".json")
 
     fun kept(t: Track): List<Lyrics>? = keptFile(t).takeIf { it.exists() }?.let { f ->
-        runCatching { Json.parse(f.readBytes()).list.map { l -> Lyrics(l["from"].str ?: "", l["kind"].int ?: 2, l["lines"].list.map(Line::read)) } }.getOrNull()
+        runCatching { Json.parse(f.readBytes()).list.map { l -> Lyrics(l["from"].str ?: "", l["kind"].int ?: 2, l["lines"].list.map(Line::read)) }.also { f.setLastModified(System.currentTimeMillis()) } }.getOrNull()
     }
     fun keep(t: Track, all: List<Lyrics>) {
-        if (all.isNotEmpty()) runCatching { keptFile(t).apply { parentFile!!.mkdirs() }.writeText(Json.write(all.map { l -> obj("from" to l.from, "kind" to l.kind, "lines" to l.lines.map { it.json() }) })) }
+        if (all.isEmpty()) return
+        runCatching {
+            val f = keptFile(t)
+            val dir = f.parentFile!!.apply { mkdirs() }
+            val tmp = File(dir, "${f.name}.tmp")
+            try {
+                tmp.writeText(Json.write(all.map { l -> obj("from" to l.from, "kind" to l.kind, "lines" to l.lines.map { it.json() }) }))
+                if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            } finally { tmp.delete() }
+            trimKept(dir, f.name)
+        }
+    }
+    internal fun trimKept(dir: File, keepName: String) {
+        val all = dir.listFiles() ?: return
+        val now = System.currentTimeMillis()
+        var bytes = 0L
+        val files = ArrayList<File>(all.size)
+        for (f in all) {
+            if (f.name.endsWith(".tmp")) { if (now - f.lastModified() > 60_000) f.delete() }
+            else { bytes += f.length(); files += f }
+        }
+        if (files.size <= MAX_KEPT_FILES && bytes <= MAX_KEPT_BYTES) return
+        var count = files.size
+        for (f in files.sortedBy { it.lastModified() }) {
+            if (count <= MAX_KEPT_FILES && bytes <= MAX_KEPT_BYTES) break
+            if (f.name == keepName) continue
+            bytes -= f.length()
+            if (f.delete()) count--
+        }
     }
     /** Gets a song's lyrics and keeps them, if they aren't yet. Whether there are any now. */
     fun fetchToKeep(t: Track): Boolean {
@@ -349,22 +386,28 @@ object LyricsFinder {
 
     /** Everything there is for a song of this length, the best first. `first` hears the first timed ones as soon as they're in. */
     fun fetch(t: Track, length: Double, video: String?, first: ((Lyrics) -> Unit)? = null): List<Lyrics> {
-        val n = CompletableFuture.supplyAsync { runCatching { netease(t, length) } }
-        val b = runCatching { lrclib(t, length) }
-        val out = ArrayList<Lyrics>()
-        fun add(from: String, kind: Int, lines: List<Line>) { clean(lines).let { if (it.isNotEmpty()) out += Lyrics(from, kind, it) } }
-        val found = b.getOrDefault(emptyList())
-        val timed = found.any { it.time != null }
-        if (first != null && timed && !n.isDone) clean(found).let { if (it.isNotEmpty()) first(Lyrics("LRCLIB", 1, it)) }
-        val a = n.get()
-        val (words, lines, off) = a.getOrDefault(Triple(emptyList(), emptyList(), Double.MAX_VALUE))
-        if (off <= 1) add("NetEase", 0, words) // unforgiving: only when the length is the same
-        add("LRCLIB", if (timed) 1 else 2, found)
-        // Nothing that's sure to fit: YouTube Music's are for the very recording that plays.
-        if (out.isEmpty() || out[0].kind == 2) video?.let { v -> runCatching { youtube(v) }.getOrNull() }?.let { out += it.copy(lines = clean(it.lines)) }
-        add("NetEase (lines)", 1, lines)
-        if (out.isEmpty()) (a.exceptionOrNull() ?: b.exceptionOrNull())?.let { throw it }
-        return out.sortedBy { it.kind }
+        val n = CompletableFuture.supplyAsync({ runCatching { netease(t, length) } }, pool)
+        if (first != null) active.getAndSet(n)?.cancel(true)
+        try {
+            val b = runCatching { lrclib(t, length) }
+            val out = ArrayList<Lyrics>()
+            fun add(from: String, kind: Int, lines: List<Line>) { clean(lines).let { if (it.isNotEmpty()) out += Lyrics(from, kind, it) } }
+            val found = b.getOrDefault(emptyList())
+            val timed = found.any { it.time != null }
+            if (first != null && timed && !n.isDone) clean(found).let { if (it.isNotEmpty()) first(Lyrics("LRCLIB", 1, it)) }
+            val a = n.get()
+            val (words, lines, off) = a.getOrDefault(Triple(emptyList(), emptyList(), Double.MAX_VALUE))
+            if (off <= 1) add("NetEase", 0, words) // unforgiving: only when the length is the same
+            add("LRCLIB", if (timed) 1 else 2, found)
+            // Nothing that's sure to fit: YouTube Music's are for the very recording that plays.
+            if (out.isEmpty() || out[0].kind == 2) video?.let { v -> runCatching { youtube(v) }.getOrNull() }?.let { out += it.copy(lines = clean(it.lines)) }
+            add("NetEase (lines)", 1, lines)
+            if (out.isEmpty()) (a.exceptionOrNull() ?: b.exceptionOrNull())?.let { throw it }
+            return out.sortedBy { it.kind }
+        } finally {
+            n.cancel(true)
+            if (first != null) active.compareAndSet(n, null)
+        }
     }
 
     /** Lines in another language, through Google Translate. Only when that's switched on. */

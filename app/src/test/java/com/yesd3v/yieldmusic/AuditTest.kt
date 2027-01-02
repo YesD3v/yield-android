@@ -6,9 +6,11 @@ package com.yesd3v.yieldmusic
 import com.yesd3v.yieldmusic.data.Json
 import com.yesd3v.yieldmusic.data.Link
 import com.yesd3v.yieldmusic.data.Links
+import com.yesd3v.yieldmusic.data.Lru
 import com.yesd3v.yieldmusic.data.LyricsFinder
 import com.yesd3v.yieldmusic.data.Net
 import com.yesd3v.yieldmusic.data.Offline
+import com.yesd3v.yieldmusic.data.Once
 import com.yesd3v.yieldmusic.data.Signal
 import com.yesd3v.yieldmusic.data.Store
 import com.yesd3v.yieldmusic.data.Track
@@ -16,7 +18,6 @@ import com.yesd3v.yieldmusic.data.Way
 import com.yesd3v.yieldmusic.data.Ways
 import com.yesd3v.yieldmusic.play.Line
 import com.yesd3v.yieldmusic.play.Stretch
-import com.yesd3v.yieldmusic.play.downmix
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -208,5 +209,42 @@ class AuditTest {
                 assertNull(better(it("Flashing Lights", "Kanye West", 238.0)))
             } finally { wanted = false; pretend(emptyList()) }
         }
+    }
+
+    @Test fun onceSweepsExpiredAndLruEvictsLeastRecentlyUsed() {
+        var calls = 0
+        val once = Once<String, Int>(40L)
+        assertEquals(1, once.get("k") { ++calls })
+        assertEquals(1, once.get("k") { ++calls })
+        assertEquals(1, once.ready("k"))
+        for (i in 0 until 35) once.get("p$i") { i }
+        Thread.sleep(60)
+        assertNull(once.ready("k"))
+        assertEquals(2, once.get("k") { ++calls }) // triggers sweep too
+        assertNull(once.ready("p0"))
+
+        val lru = Lru<String, Int>(3)
+        lru["a"] = 1; lru["b"] = 2; lru["c"] = 3
+        assertEquals(1, lru["a"]) // bumps "a", leaving "b" eldest
+        lru["d"] = 4
+        assertNull(lru["b"])
+        assertEquals(setOf("a", "c", "d"), lru.snapshot().keys)
+        assertEquals(1, lru.putIfAbsent("a", 99))
+        assertEquals(1, lru["a"])
+        // Overwriting an existing key updates its value and bumps recency; "d" is now eldest.
+        lru["c"] = 30
+        lru["e"] = 5
+        assertEquals(30, lru["c"])
+        assertEquals(1, lru["a"])
+        assertNull(lru["d"])
+    }
+
+    @Test fun onceRemovesFailedCallsSoRetryRuns() {
+        var calls = 0
+        val once = Once<String, Int>(5000L)
+        assertTrue(runCatching { once.get("boom") { calls++; error("fail") } }.isFailure)
+        assertNull(once.ready("boom"))
+        assertEquals(42, once.get("boom") { calls++; 42 })
+        assertEquals(2, calls)
     }
 }
