@@ -82,7 +82,7 @@ private class Artists {
     val pages = ConcurrentHashMap<String, ArtistPage>().apply { Store.load("home-artists.json").map.forEach { (k, v) -> put(k, ArtistPage.read(Json(v))) } }
     private val credits = ConcurrentHashMap<String, List<ArtistRef>>().apply { Store.load("spotify-track-artists.json").map.forEach { (k, v) -> put(k, Json(v).list.map(ArtistRef::read)) } }
     /** Pages fetched before this are asked for again. */
-    private val fresh = ago(4)
+    private val fresh = ago(7)
 
     private fun ago(days: Long) = LocalDate.now(ZoneOffset.UTC).minusDays(days).toString()
 
@@ -93,14 +93,14 @@ private class Artists {
         Store.save("spotify-track-artists.json") { credits.mapValues { c -> c.value.map { it.json() } } }
     }
 
-    /** Gets these, a few at a time. Ones that can't be had stay as they were. */
-    fun get(ids: List<String>) {
+    /** Gets these, a few at a time. Ones that can't be had stay as they were. `yours`: with more of their songs than an artist's page has. */
+    fun get(ids: List<String>, yours: Boolean) {
         val want = ids.filter { (pages[it]?.fetched ?: "") < fresh }
         if (want.isEmpty()) return
         val pool = Executors.newFixedThreadPool(minOf(want.size, 12)) { Thread(it, "home").apply { priority = Thread.MIN_PRIORITY + 1 } }
         want.map { id ->
             pool.submit {
-                try { pages[id] = if (id.startsWith("UC")) fromMusic(id) else fromSpotify(id) } catch (e: Exception) { Store.log("home: artist $id: ${e.message}") }
+                try { pages[id] = if (id.startsWith("UC")) fromMusic(id, yours) else fromSpotify(id) } catch (e: Exception) { Store.log("home: artist $id: ${e.message}") }
             }
         }.forEach { it.get() }
         pool.shutdown()
@@ -111,10 +111,10 @@ private class Artists {
     } catch (_: Exception) { emptyList() }
 
     /** YouTube Music's page of an artist, in the same shape. */
-    private fun fromMusic(id: String): ArtistPage {
+    private fun fromMusic(id: String, yours: Boolean): ArtistPage {
         val p = Ytm.artist(id)
         val year = LocalDate.now().year
-        val songs = p.allSongsId?.let { runCatching { Ytm.playlist(it, 20).songs }.getOrNull() }?.take(20) ?: p.songs
+        val songs = p.allSongsId?.takeIf { yours }?.let { runCatching { Ytm.playlist(it, 20).songs }.getOrNull() }?.take(20) ?: p.songs
         return ArtistPage(id, p.title, p.image, listeners(p.numbers.firstOrNull()?.first), songs,
             p.sections.filter { s -> s.items.all { it.kind == TileKind.Artist } }.flatMap { it.items }.mapNotNull { ArtistRef(it.id ?: return@mapNotNull null, it.title, it.image) },
             p.sections.filter { s -> s.items.all { it.kind == TileKind.Album } }.flatMap { it.items }.mapNotNull { i ->
@@ -345,12 +345,13 @@ private class Builder(val heard: List<Listen>, val liked: List<Track>, val libra
                 ?: runCatching { Ytm.findArtist(name)?.takeIf { squash(it.title) == squash(name) }?.let { ArtistRef(it.id!!, it.title, it.image) } }.getOrNull()
             if (found != null && seeds.none { it.id == found.id }) seeds += found
         }
-        artists.get(seeds.map { it.id })
+        artists.get(seeds.map { it.id }, true)
         seeds.retainAll { artists.pages.containsKey(it.id) }
         if (seeds.isEmpty()) throw Trouble.Down("no artist's page answered")
 
         // Walk "Fans also like", looking up the most promising unknown artists in between.
-        val budget = if (quick) 0 else rules.by(rules.reach, 24.0, 60.0, 40.0).toInt()
+        // (Fewer on YouTube Music: that's where the songs come from too, and it shouldn't be asked too much.)
+        val budget = if (quick) 0 else rules.by(rules.reach, 24.0, 60.0, 40.0).toInt().let { n -> if (seeds.all { it.id.startsWith("UC") }) n * 3 / 5 else n }
         var fetched = 0
         var scores = emptyMap<String, Double>()
         for (round in 0 until 3) {
@@ -358,7 +359,7 @@ private class Builder(val heard: List<Listen>, val liked: List<Track>, val libra
             val ahead = scores.entries.filter { !artists.pages.containsKey(it.key) }.sortedByDescending { it.value }.take((budget - fetched) / (3 - round)).map { it.key }
             if (ahead.isEmpty()) break
             fetched += ahead.size
-            artists.get(ahead)
+            artists.get(ahead, false)
         }
         if (fetched > 0) scores = walk(seeds)
         val yours = seeds.mapNotNull { artists.pages[it.id] }

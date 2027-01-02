@@ -180,6 +180,7 @@ object Sync {
         out["lists"] = mark(Yield.playlists.map { it.id })
         for (c in s.collections) out["saved/${c.id}"] = 1
         for ((k, l) in Yield.imported) if (l.isNotEmpty()) out["tracks/$k"] = 1L + l.size
+        for (a in s.hidden) out["away/$a"] = 1
         out["pinned"] = mark(s.pinned)
         for (a in Releases.artists) if (a.chosen) out["follow/${a.id}"] = 1
         for (e in Not.entries) out["not/${e.called}"] = 1
@@ -205,6 +206,7 @@ object Sync {
         put("lists") { Yield.playlists.map { it.id } }
         for (c in s.collections) put("saved/${c.id}") { c.json() }
         for ((k, l) in Yield.imported) put("tracks/$k") { l.map { it.json() } }
+        for (a in s.hidden) put("away/$a") { true }
         put("pinned") { s.pinned }
         for (a in Releases.artists) put("follow/${a.id}") { a.json() }
         for (e in Not.entries) put("not/${e.called}") { e.json() }
@@ -294,6 +296,7 @@ object Sync {
                 "lists" -> if (c.v != null) { val place = j.list.mapIndexedNotNull { n, k -> k.str?.to(n) }.toMap(); val all = lists.values.sortedBy { place[it.id] ?: Int.MAX_VALUE }; lists.clear(); all.forEach { lists[it.id] = it } }
                 "saved" -> set = set.copy(collections = set.collections.filter { it.id != rest } + listOfNotNull(c.v?.let { Collection.read(j) }?.takeIf { it.id == rest }?.let { it.copy(image = Carry.picture(it.image)) }))
                 "tracks" -> if (c.v == null) tracks -= rest else tracks[rest] = Carry.songs(j)
+                "away" -> set = set.copy(hidden = set.hidden - rest + listOfNotNull(c.v?.let { rest }))
                 "pinned" -> if (c.v != null) set = set.copy(pinned = j.list.mapNotNull { it.str })
                 "follow" -> Releases.put(Releases.artists.filter { it.id != rest } + listOfNotNull(c.v?.let { Releases.read(j) }?.takeIf { it.id == rest }?.let { it.copy(image = Carry.picture(it.image)) }))
                 "not" -> Not.one(rest, j)
@@ -364,7 +367,12 @@ object Sync {
         cleared = j["cleared"].str ?: ""
         held = j["held"]["list"].list.map(Change::read).takeIf { it.isNotEmpty() }?.let { (j["held"]["from"].str ?: "") to it }
         Store.stirred = ::stirred
-        if (devices.isNotEmpty() || left.isNotEmpty()) { ledger = Ledger.read(Store.load("ledger.json"), System.currentTimeMillis()); notice(); connect() }
+        if (devices.isNotEmpty() || left.isNotEmpty()) { 
+            ledger = Ledger.read(Store.load("ledger.json"), System.currentTimeMillis())
+            val away = ledger.unused("away/").filter { it !in Yield.set.hidden }
+            if (away.isNotEmpty()) Yield.change { copy(hidden = hidden + away) }
+            notice(); connect()
+        }
     }
     private fun save() {
         val known = obj("id" to id, "devices" to devices.map { it.json() }, "left" to left.map { it.json() }, "cleared" to cleared, "held" to held?.let { (f, l) -> obj("from" to f, "list" to l.map { it.json() }) })

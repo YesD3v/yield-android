@@ -14,11 +14,45 @@ object Ytm {
     private const val FEATURED = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ="
     private const val COMMUNITY = "EgeKAQQoAEABagoQCRAFEAoQAxAE"
 
-    fun post(endpoint: String, body: Map<String, Any?>): Json = Net.post(
-        "https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false",
-        body + ("context" to obj("client" to obj("clientName" to "WEB_REMIX", "clientVersion" to "1.20250101.01.00", "hl" to "en", "gl" to "US"))),
-        "Origin" to "https://music.youtube.com",
-    )
+    fun post(endpoint: String, body: Map<String, Any?>): Json = web("music.youtube.com", endpoint, "WEB_REMIX", "1.20250101.01.00", body)
+
+    /**
+     * Who YouTube's websites take this app for: a number out of their first answer, which a browser sends back with every question after that. Without it every question looks
+     * like somebody else's first one, and a connection with many of those is turned away sooner. It's kept for the next start, for a week.
+     */
+    private var guest: String? = null
+    private var looked = false
+    @Synchronized
+    private fun guest(): String? {
+        if (!looked) { looked = true; val j = Store.load("web-visitor.json"); if (System.currentTimeMillis() - (j["at"].long ?: 0) in 0..7 * 86_400_000L) guest = j["v"].str?.ifEmpty { null } }
+        return guest
+    }
+    @Synchronized
+    private fun guest(now: String?) { guest = now; if (now != null) { val j = obj("at" to System.currentTimeMillis(), "v" to now); Store.save("web-visitor.json") { j } } }
+
+    /** What was searched for lately: the same words again aren't another question. */
+    private val had = object : LinkedHashMap<String, Pair<Long, List<Any>>>(16, 0.75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Pair<Long, List<Any>>>) = size > 96 }
+    fun <T : Any> lately(words: String, ask: () -> List<T>): List<T> {
+        val now = System.nanoTime() / 1_000_000_000
+        @Suppress("UNCHECKED_CAST")
+        synchronized(had) { had[words]?.takeIf { now - it.first < 6 * 3600 } }?.let { return it.second as List<T> }
+        return ask().also { if (it.isNotEmpty()) synchronized(had) { had[words] = now to it } }
+    }
+
+    /** Asks one of YouTube's websites something, as a browser does. */
+    fun web(host: String, endpoint: String, client: String, version: String, body: Map<String, Any?>): Json {
+        val me = guest()
+        val who = obj("clientName" to client, "clientVersion" to version, "hl" to "en", "gl" to "US") + if (me != null) mapOf("visitorData" to me) else emptyMap()
+        try {
+            val answer = Net.post("https://$host/youtubei/v1/$endpoint?prettyPrint=false", body + ("context" to obj("client" to who)), "Origin" to "https://$host")
+            if (me == null) answer.at("/responseContext/visitorData").str?.ifEmpty { null }?.let(::guest)
+            return answer
+        } catch (e: Trouble.Status) {
+            // (One that isn't welcome any more isn't kept for a week.)
+            if (e.code == 403 && me != null) guest(null)
+            throw e
+        }
+    }
 
     private fun browseRaw(id: String, params: String? = null) =
         post("browse", if (params.isNullOrEmpty()) obj("browseId" to id) else obj("browseId" to id, "params" to Net.unescape(params)))
@@ -163,12 +197,16 @@ object Ytm {
             }
             "musicResponsiveListItemRenderer" -> {
                 fun col(i: Int) = text(n["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"])
-                val parts = col(1).split(" • ").toMutableList()
-                if (parts.size > 1 && (parts[0] == "Artist" || parts[0] == "Playlist")) parts.removeAt(0)
-                Tile(tileKind(nav) ?: return null, col(0), parts.joinToString(" · "), image(n["thumbnail"], 400), browseId(nav) ?: return null)
+                Tile(tileKind(nav) ?: return null, col(0), about(col(1)), image(n["thumbnail"], 400), browseId(nav) ?: return null)
             }
             else -> null
         }
+    }
+
+    /** "Artist • 206M monthly audience": what it is can be seen. ("Album" stays: it may be a single.) */
+    private fun about(sub: String): String {
+        val parts = sub.split(" • ")
+        return (if (parts.size > 1 && (parts[0] == "Artist" || parts[0] == "Playlist")) parts.drop(1) else parts).joinToString(" · ")
     }
 
     /** What's inside each entry of a list ({"musicTwoRowItemRenderer": {...}}). */
@@ -218,6 +256,24 @@ object Ytm {
         searchRaw(query, filter).findAll("musicResponsiveListItemRenderer").mapNotNull { toTile("musicResponsiveListItemRenderer", it) }.filter { it.kind == kind }.distinctBy { it.id }.take(max)
     private fun searchTiles(query: String, filter: String, kind: TileKind, max: Int): List<Tile> = try { askTiles(query, filter, kind, max) } catch (_: Trouble) { emptyList() }
 
+    /**
+     * A bit of everything with one question: the artists, albums and playlists that fit best, the best one of all first among its kind.
+     * (Each kind on its own, with more of it, is a question of its own, and playlists are two.)
+     */
+    fun searchAll(query: String): List<Tile> = readAll(post("search", obj("query" to query)))
+    fun readAll(v: Json): List<Tile> {
+        // (That one stands on a card.)
+        val card = v.find("musicCardShelfRenderer")?.let { c -> c["title"]["runs"][0]["navigationEndpoint"].let { nav -> tileKind(nav)?.let { k -> browseId(nav)?.let { id -> Tile(k, text(c["title"]), about(text(c["subtitle"])), image(c["thumbnail"], 400), id) } } } }
+        val all = (listOfNotNull(card) + v.findAll("musicResponsiveListItemRenderer").mapNotNull { toTile("musicResponsiveListItemRenderer", it) }).distinctBy { it.id }
+        return listOf(TileKind.Artist to 6, TileKind.Album to 12, TileKind.Playlist to 12).flatMap { (k, most) -> all.filter { it.kind == k }.take(most) }
+    }
+    /** All there is of one kind. */
+    fun search(query: String, kind: TileKind): List<Tile> = when (kind) {
+        TileKind.Artist -> askTiles(query, ARTISTS, kind, 12)
+        TileKind.Album -> askTiles(query, ALBUMS, kind, 16)
+        else -> (askTiles(query, FEATURED, TileKind.Playlist, 10) + community(query)).distinctBy { it.id }
+    }
+
     fun searchArtists(query: String) = searchTiles(query, ARTISTS, TileKind.Artist, 12)
     fun searchAlbums(query: String) = searchTiles(query, ALBUMS, TileKind.Album, 16)
     fun searchPlaylists(query: String) = (searchTiles(query, FEATURED, TileKind.Playlist, 10) + community(query)).distinctBy { it.id }
@@ -225,9 +281,9 @@ object Ytm {
     fun community(query: String) = searchTiles(query, COMMUNITY, TileKind.Playlist, 16)
 
     /** The artist with this name. */
-    fun findArtist(name: String) = best(searchArtists(name), name)
+    fun findArtist(name: String) = best(lately("artists ${name.lowercase()}") { searchArtists(name) }, name)
     /** The same, for their page: when nothing answers, that's said, and not that there's no such artist. */
-    fun theArtist(name: String) = best(askTiles(name, ARTISTS, TileKind.Artist, 12), name)
+    fun theArtist(name: String) = best(lately("artists ${name.lowercase()}") { askTiles(name, ARTISTS, TileKind.Artist, 12) }, name)
     private fun best(found: List<Tile>, name: String) = found.firstOrNull { squash(it.title) == squash(name) } ?: found.firstOrNull()
 
     /** An album title without edition tags: "(Deluxe Edition)", "[Explicit]", " - Remastered". */
@@ -262,7 +318,8 @@ object Ytm {
         val shelf = v.find("musicShelfRenderer")
         val rows = sections(v)
         val shown = rows.flatMap { it.items }.mapNotNullTo(HashSet()) { it.id }
-        val made = (if (title.isEmpty()) emptyList() else community(title)).filter { it.id != null && it.id !in shown }
+        // (That's a search, so only when there haven't been many.)
+        val made = (if (title.isEmpty() || !Yt.mayLookAside()) emptyList() else community(title)).filter { it.id != null && it.id !in shown }
         return Page(
             title = title,
             subtitle = if (listeners.isNotEmpty()) "$listeners monthly listeners" else if (subscribers.isNotEmpty()) "$subscribers subscribers" else "Artist",

@@ -61,6 +61,8 @@ class Ledger(me: String = "", /** Another one as soon as this ledger began anew:
     class News(val s: Long, val c: Change, val gone: Boolean)
     /** What came after the change with this number, oldest first. (The value is only in it if it's just passed on.) */
     fun since(n: Long, look: Boolean) = all.filter { (k, s) -> s.s > n && k.startsWith("look/") == look }.map { (k, s) -> News(s.s, Change(k, s.t, who[s.d], s.v), s.h == 0L) }.sortedBy { it.s }
+    /** What came from others while this device couldn't use it yet: an older Yield passed it on, and now it knows what it is. */
+    fun unused(kind: String) = all.filter { (k, s) -> s.v != null && k.startsWith(kind) }.keys.map { it.removePrefix(kind) }
     fun time(k: String) = all[k]?.t ?: 0
 
     fun json() = obj("epoch" to epoch, "seq" to seq, "clock" to clock, "who" to who.toList(), "all" to all.mapValues { (_, s) -> if (s.v == null) listOf(s.t, s.d, s.s, s.h) else listOf(s.t, s.d, s.s, s.h, s.v) })

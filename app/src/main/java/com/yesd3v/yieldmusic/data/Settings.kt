@@ -82,6 +82,7 @@ data class Settings(
     /** How big the cover is in the player, in percent of the most there's room for. */ val coverSize: Double = 100.0,
     // the library
     val recentSearches: List<String> = emptyList(), val recentTiles: List<Tile> = emptyList(), val collections: List<Collection> = emptyList(), val pinned: List<String> = emptyList(), val pinnedSongs: List<Track> = emptyList(),
+    /** Albums that are only in the Library because of your songs, and were taken out of it: an album's key and one of its artists'. */ val hidden: List<String> = emptyList(),
     val libraryOrder: String = "added", val libraryList: Boolean = false, val librarySections: List<String> = SECTIONS.filter { it != "local" }, val libraryAll: List<String> = SECTIONS,
     val taste: Taste = Taste(), val hotList: String? = null, val welcomed: Boolean = false,
     // covers
@@ -110,7 +111,7 @@ data class Settings(
         putAll(obj("Look" to look, "LookColorMode" to lookColorMode, "LookColor" to lookColor, "LightMode" to lightMode, "Language" to language, "BackdropTint" to backdropTint, "BackdropBrightness" to backdropBrightness,
             "HomeVisual" to homeVisual, "PlayingMark" to playingMark, "AudioQuality" to audioQuality, "SameLoudness" to sameLoudness, "LoudnessLevel" to loudnessLevel, "PauseOnUnplug" to pauseOnUnplug,
             "CinemaLyrics" to lyrics.json(), "TranslateLyrics" to translateLyrics, "TranslateTo" to translateTo, "LyricsFirst" to lyricsFirst, "CinemaBarHides" to barHides, "PhoneBarSeconds" to barSeconds, "PhoneCover" to coverSize,
-            "RecentSearches" to recentSearches, "RecentTiles" to recentTiles.map { it.json() }, "SavedCollections" to collections.map { it.json() }, "PinnedLibrary" to pinned, "PinnedSongs" to pinnedSongs.map { it.json() },
+            "RecentSearches" to recentSearches, "RecentTiles" to recentTiles.map { it.json() }, "SavedCollections" to collections.map { it.json() }, "PinnedLibrary" to pinned, "PinnedSongs" to pinnedSongs.map { it.json() }, "HiddenAlbums" to hidden,
             "PhoneLibraryOrder" to libraryOrder, "LibraryList" to libraryList, "LibrarySections" to librarySections, "LibrarySectionOrder" to libraryAll, "Taste" to taste.json(), "HotList" to hotList, "Welcomed" to welcomed,
             "MixDots" to mixDots, "MixDynamic" to mixDynamic, "MixNames" to mixNames, "ListDots" to listDots, "ListDynamic" to listDynamic, "ListNames" to listNames, "MixOwn" to mixOwn, "MixImage" to mixImage,
             "GenreDots" to genreDots, "GenreIcons" to genreIcons, "GenreNames" to genreNames, "GenreDynamic" to genreDynamic, "ServiceCorner" to serviceCorner, "ThemeId" to themeId, "OwnThemes" to ownThemes.map { it.json() },
@@ -137,7 +138,7 @@ data class Settings(
                 s("Look", d.look), s("LookColorMode", d.lookColorMode), s("LookColor", d.lookColor), s("LightMode", d.lightMode), s("Language", d.language), n("BackdropTint", 50.0), n("BackdropBrightness", 50.0),
                 s("HomeVisual", d.homeVisual).let { if (it == "circle") "wave" else it }, s("PlayingMark", d.playingMark), s("AudioQuality", d.audioQuality), Sound.read(j), b("SameLoudness", false), s("LoudnessLevel", d.loudnessLevel), b("PauseOnUnplug", true),
                 LyricsLook.read(j["CinemaLyrics"]), b("TranslateLyrics", false), s("TranslateTo", d.translateTo), s("LyricsFirst", d.lyricsFirst), b("CinemaBarHides", true), n("PhoneBarSeconds", d.barSeconds), n("PhoneCover", 100.0),
-                l("RecentSearches"), j["RecentTiles"].list.map(Tile::read), j["SavedCollections"].list.map(Collection::read), l("PinnedLibrary"), Track.list(j["PinnedSongs"]), s("PhoneLibraryOrder", d.libraryOrder), b("LibraryList", false),
+                l("RecentSearches"), j["RecentTiles"].list.map(Tile::read), j["SavedCollections"].list.map(Collection::read), l("PinnedLibrary"), Track.list(j["PinnedSongs"]), l("HiddenAlbums"), s("PhoneLibraryOrder", d.libraryOrder), b("LibraryList", false),
                 if (j["LibrarySections"].isNull) d.librarySections else l("LibrarySections"), all, Taste.read(j["Taste"]), j["HotList"].str, b("Welcomed", false),
                 b("MixDots", true), b("MixDynamic", false), b("MixNames", true), b("ListDots", false), b("ListDynamic", false), b("ListNames", true), b("MixOwn", false), j["MixImage"].str,
                 b("GenreDots", true), b("GenreIcons", true), b("GenreNames", true), b("GenreDynamic", false), b("ServiceCorner", true), j["ThemeId"].str, j["OwnThemes"].list.map(ColorTheme::read),

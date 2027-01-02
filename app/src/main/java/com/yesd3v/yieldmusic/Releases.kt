@@ -92,7 +92,7 @@ object Releases {
             if (played) {
                 // The artists you've played most in the last two months are watched as well, if that's wanted.
                 val names = heard.filter { it.fraction > 0.4 && daysSince(it.at) < 60 }.mapNotNull { Not.split(it.artist).firstOrNull() }.groupingBy { it }.eachCount().filter { it.value >= 4 }.entries.sortedByDescending { it.value }.take(12).map { it.key }
-                all = all.filter { a -> a.chosen || names.any { it.equals(a.name, true) } } + names.filter { n -> all.none { it.name.equals(n, true) } }.mapNotNull { n -> Ytm.findArtist(n)?.takeIf { it.title.equals(n, true) }?.let { Followed(it.id!!, it.title, it.image, false) } }
+                all = all.filter { a -> a.chosen || names.any { it.equals(a.name, true) } } + names.filter { n -> all.none { it.name.equals(n, true) } }.filter { Yt.mayLookAside() }.mapNotNull { n -> Ytm.findArtist(n)?.takeIf { it.title.equals(n, true) }?.let { Followed(it.id!!, it.title, it.image, false) } }
             } else all = all.filter { it.chosen }
             val fresh = ArrayList<Found>()
             var failed = 0

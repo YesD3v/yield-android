@@ -145,6 +145,8 @@ object Downloads {
             var said = 0L
             val stop = { r != run || s.key !in pending }
             val part = { p: Float -> val now = System.currentTimeMillis(); if (now - said > 200) { said = now; Yield.later(0) { if (active.containsKey(s.key)) active[s.key] = p; show() } }; Unit }
+            // (A long list takes its time: whoever asks YouTube for hundreds of songs at once is turned away.)
+            while (!stop()) { val w = Yt.pace(s); if (w <= 0) break; Thread.sleep(w.coerceAtMost(500)) }
             try { Offline.download(s, stop, part) } catch (e: Exception) { if (stop() || Net.offline) throw e; Thread.sleep(3000); Offline.download(s, stop, part) }
             // A song that plays without the internet has its lyrics then too.
             if (words) LyricsFinder.fetchToKeep(s)

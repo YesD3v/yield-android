@@ -106,7 +106,7 @@ object Carry {
         val me = me()
         return obj("format" to FORMAT, "version" to 1, "made" to Store.now(), "from" to obj("name" to me.name, "system" to me.system, "yield" to BuildConfig.VERSION_NAME),
             "library" to obj("liked" to Yield.liked.map { it.json() }, "playlists" to Yield.playlists.map { it.json() }, "saved" to s.collections.map { it.json() }, "tracks" to Yield.imported.mapValues { e -> e.value.map { it.json() } },
-                "pinned" to s.pinned, "order" to emptyList<String>(), "following" to Releases.artists.map { it.json() }),
+                "pinned" to s.pinned, "away" to s.hidden, "order" to emptyList<String>(), "following" to Releases.artists.map { it.json() }),
             "listening" to obj("history" to Yield.heard.map { it.json() }, "stats" to Stats.json(), "not_interested" to Not.json()),
             "songs" to obj("own" to Play.prefsJson(), "picked" to Yt.picked.toMap(), "matches" to Yt.matched(), "loudness" to Yt.loud(), "covers" to Links.covers.toMap()),
             "settings" to all.filterKeys { it in TAKEN || it in GROWING }, "phone" to obj("pinned" to s.pinnedSongs.map { it.json() }, "recent" to s.recentTiles.map { it.json() }),
@@ -197,7 +197,7 @@ object Carry {
             Yt.learn(j["songs"]["matches"], j["songs"]["picked"], j["songs"]["loudness"])
             Links.learn(j["songs"]["covers"])
             Yield.change {
-                val mine = copy(collections = collections + saved, pinned = (pinned + j["library"]["pinned"].list.mapNotNull { it.str }).distinct(), pinnedSongs = added(pinnedSongs, songs(j["phone"]["pinned"])))
+                val mine = copy(collections = collections + saved, pinned = (pinned + j["library"]["pinned"].list.mapNotNull { it.str }).distinct(), hidden = (hidden + j["library"]["away"].list.mapNotNull { it.str }).distinct(), pinnedSongs = added(pinnedSongs, songs(j["phone"]["pinned"])))
                 if (!settings) mine else taken(mine, j["settings"]).let { if (b.mix != null) it.copy(mixOwn = true, mixImage = b.mix) else it }
             }
             fun words(s: Settings) = Json.write(s.json().filterKeys { it in TAKEN || it in GROWING })

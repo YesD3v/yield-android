@@ -150,6 +150,84 @@ data class Candidate(val id: String, val title: String, val artists: String, val
 }
 
 /**
+ * How much is asked of YouTube when nobody waits for it: whoever asks for a lot at once is turned away, and then songs don't play either. So many an hour go out at once, and
+ * from then on one every so often. Like the desktop's `manners.rs`.
+ */
+class Pace(private val many: Int, private val apart: Long) {
+    private val asked = ArrayDeque<Long>()
+    private var refused: Long? = null
+    @Synchronized
+    fun asked(refused: Boolean, now: Long) { asked += now; if (refused) this.refused = now }
+    /** How long the next one waits, in milliseconds. Null: it was refused a while ago, so it's for another time. */
+    @Synchronized
+    fun wait(now: Long): Long? {
+        if (refused?.let { now - it < 30 * 60_000L } == true) return null
+        while (asked.firstOrNull()?.let { now - it > 3600_000L } == true) asked.removeFirst()
+        if (asked.size < many) return 0
+        val left = (apart - (now - asked.last())).coerceAtLeast(0)
+        if (left == 0L) asked += now // (somebody else who waited as long doesn't go at the same moment)
+        return left
+    }
+}
+
+/** What was asked of YouTube in the last hour, by kind. */
+class Count {
+    private val all = ArrayDeque<Pair<Long, String>>()
+    // (More than this nobody asks in an hour, and if somebody did, it's enough to see that.)
+    @Synchronized fun add(kind: String, now: Long) { all += now to (if (kind in KINDS) kind else "other"); if (all.size > 2000) all.removeFirst() }
+    @Synchronized fun many(now: Long): Int { while (all.firstOrNull()?.let { now - it.first > 3600_000L } == true) all.removeFirst(); return all.size }
+    /** How many of one kind. */
+    @Synchronized fun of(kind: String, now: Long): Int { many(now); return all.count { it.second == kind } }
+    /** "64: 30 search, 20 next, 14 player" */
+    @Synchronized fun say(now: Long) = "${many(now)}: " + all.groupingBy { it.second }.eachCount().entries.sortedWith(compareBy({ -it.value }, { it.key })).joinToString { "${it.value} ${it.key}" }
+    private companion object { val KINDS = setOf("search", "browse", "next", "player") }
+}
+
+/**
+ * Whether searches are answered: they're what YouTube refuses first, for the whole connection, while everything else still works. Once one is refused none goes out for a while,
+ * longer every time: each of them would only make it last. Somebody who taps gets one all the same, now and then. (Times are in milliseconds.)
+ */
+class Searches {
+    private var until = 0L
+    private var times = 0
+    private var last: Long? = null
+    @Synchronized fun isOpen(now: Long) = now >= until
+    /** Whether a search may go out now, which counts as one. */
+    @Synchronized fun may(now: Long): Boolean = isOpen(now).also { if (it) last = now }
+    @Synchronized fun said(refused: Boolean, now: Long) {
+        if (!refused) { until = 0; times = 0 }
+        // (Several that were on their way together are one answer.)
+        else if (isOpen(now)) until = now + RESTS[times++.coerceAtMost(RESTS.size - 1)] * 1000L
+    }
+    @Synchronized fun knock(now: Long) { if (last?.let { now - it >= 12_000 } != false) until = 0 }
+    private companion object { val RESTS = intArrayOf(60, 180, 600, 1200, 1800) }
+}
+
+/** Only for this phone, and its log: when YouTube refuses, that says what it was too much of. */
+object Asked {
+    private val count = Count()
+    private val searches = Searches()
+    fun maySearch() = searches.may(now())
+    fun searched(refused: Boolean) = searches.said(refused, now())
+    /** Somebody wants it now: one search may go out again. */
+    fun knock() = searches.knock(now())
+    /** Whether there's room for a search nobody waits for. */
+    val room get() = searches.isOpen(now()) && count.of("search", now()) < 60
+    private var said = 0L
+    private fun now() = System.nanoTime() / 1_000_000
+    fun add(kind: String) = count.add(kind, now())
+    /** A lot was asked already: what nobody waits for is left for later. (YouTube takes about a thousand questions an hour from somebody without an account.) */
+    val crowded get() = count.many(now()) >= 400
+    val words get() = count.say(now())
+    @Synchronized
+    fun refused(kind: String, code: Int) {
+        if (said != 0L && now() - said < 600_000) return
+        said = now()
+        Store.log("youtube: $kind says $code; asked in the last hour: $words")
+    }
+}
+
+/**
  * Finds a song on YouTube and streams its audio.
  *
  * YouTube gives everyone who asks a "visitor" id, and refuses the audio of about half of them: the addresses look normal, but answer 403. So
@@ -163,6 +241,11 @@ object Yt {
     private const val LOOKUP_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     private const val QUICK_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     private const val MAX_VISITORS = 5
+    /**
+     * This many songs of a list are checked right away. It's the searches YouTube counts: about 130 in 40 minutes were too many (measured on 1 January 2027), and then there are none for
+     * anybody in that network, while pages and songs still come.
+     */
+    const val SEARCHES = 30
     /** How long YouTube isn't asked after it refused, in seconds: longer every time. */
     private val RESTS = longArrayOf(30, 90, 240, 600, 1200)
 
@@ -184,6 +267,20 @@ object Yt {
     @Volatile private var speed = 0.0
     @Volatile private var keep = emptySet<String>()
     private val warming = AtomicInteger()
+    /** Songs of a list that's checked are searched for, and songs that are downloaded are looked up: not all at once. */
+    private val searches = Pace(SEARCHES, 90_000)
+    private val lookups = Pace(200, 15_000)
+    private fun clock() = System.nanoTime() / 1_000_000
+    /** Waits until the next song of a list may be searched for. False: YouTube refuses, so it's for another time. */
+    fun maySearch(): Boolean { while (true) { val w = if (Asked.crowded || !Asked.room) 60_000L else searches.wait(clock()) ?: return false; if (w == 0L) return true; Thread.sleep(w) } }
+    /** Whether a search nobody waits for (a photo, say) may go out now, which counts as one. If not, it's for another time. */
+    fun mayLookAside(): Boolean {
+        val ok = Asked.room && searches.wait(clock()) == 0L
+        if (ok) searches.asked(false, clock())
+        return ok
+    }
+    /** How long a download waits before it asks for its song, in milliseconds. */
+    fun pace(t: Track): Long = if (known(t)?.let { Cache.has(it) || songs.ready(it) != null } == true) 0 else lookups.wait(clock()) ?: 0
 
     @Volatile var quality = Quality.High
         set(q) { if (field != q) { field = q; songs.clear() } }
@@ -254,11 +351,12 @@ object Yt {
     }
     /** Somebody tapped a song: that's worth a question, though not with every tap. */
     @Volatile private var asked = 0L
-    fun knock() { if (resting && System.nanoTime() - asked > 12_000_000_000) rest = 0L }
+    fun knock() { Asked.knock(); if (resting && System.nanoTime() - asked > 12_000_000_000) rest = 0L }
 
     private fun lookUp(id: String): List<Stream> {
         if (resting) throw Trouble.Refused()
         asked = System.nanoTime()
+        lookups.asked(false, clock())
         var odd: String? = null
         var signs = 0
         val why = ArrayList<String>()
@@ -488,7 +586,7 @@ object Yt {
 
     /** Gets a song ready to start fast. `whole`: its download starts too (the next one in the queue, one that's being touched). */
     fun warm(t: Track, whole: Boolean = false) {
-        if (t.localPath != null || t.title.isEmpty() || Net.gone || warming.get() >= 3 && !whole || Offline.has(t.key) || Local.better(t) != null) return
+        if (t.localPath != null || t.title.isEmpty() || Net.gone || !whole && (warming.get() >= 3 || Asked.crowded) || Offline.has(t.key) || Local.better(t) != null) return
         warming.incrementAndGet()
         hands.execute {
             try {
@@ -533,7 +631,10 @@ object Yt {
         var trouble: IOException? = null
         fun add(found: List<Candidate>) = found.forEachIndexed { i, c -> if (out.none { it.first.id == c.id }) out += c to c.score(i, t, title) }
         for (q in queries) {
-            try { add(Ytm.searchSongs(q).take(10).map { Candidate.of(it) }) } catch (e: IOException) { trouble = e }
+            var no = false
+            try { add(Ytm.searchSongs(q).take(10).map { Candidate.of(it) }) } catch (e: IOException) { trouble = e; no = e is Trouble.Status && (e.code == 403 || e.code == 429) }
+            searches.asked(no, clock())
+            if (no) break // (the same in other words would be refused just as well)
             if (out.any { it.first.isSong(t, title) }) return out
         }
         // Unreleased songs often aren't on YouTube Music; YouTube itself may have an upload.
@@ -544,8 +645,7 @@ object Yt {
 
     /** YouTube's own search (not YouTube Music's). */
     fun searchVideos(query: String): List<Candidate> {
-        val v = Net.post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", obj("query" to query, "params" to "EgIQAQ==",
-            "context" to obj("client" to obj("clientName" to "WEB", "clientVersion" to "2.20250101.00.00", "hl" to "en", "gl" to "US"))), "Origin" to "https://www.youtube.com")
+        val v = Ytm.web("www.youtube.com", "search", "WEB", "2.20250101.00.00", obj("query" to query, "params" to "EgIQAQ=="))
         return v.findAll("videoRenderer").mapNotNull { r ->
             val id = r["videoId"].str ?: return@mapNotNull null
             Candidate(id, Ytm.text(r["title"]), Ytm.text(r["ownerText"]), Ytm.duration(Ytm.text(r["lengthText"])) ?: 0.0, null, false, "https://i.ytimg.com/vi/$id/mqdefault.jpg")

@@ -118,7 +118,7 @@ fun SearchScreen() {
             if (up > 0.02f) Column(Modifier.height(if (Yield.query.isEmpty() || Yield.searchMine) 56.dp * up else 100.dp * up).graphicsLayer { alpha = up; clip = true }) {
                 Segments(listOf("Yield", t("Library")), if (Yield.searchMine) 1 else 0, Modifier.padding(horizontal = Side).padding(top = 10.dp), size = 15.5f) { Yield.searchMine = it == 1 }
                 if (Yield.query.isNotEmpty() && !Yield.searchMine) Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState(), overscrollEffect = rememberRubber()).padding(horizontal = Side), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All" to Icons.GRID, "Songs" to Icons.NOTE, "Artists" to Icons.ARTIST, "Albums" to Icons.ALBUM, "Playlists" to Icons.PLAYLIST).forEachIndexed { i, (n, c) -> Chip(t(n), Yield.searchKind == i, h = 32.dp, i = c) { Yield.searchKind = i } }
+                    listOf("All" to Icons.GRID, "Songs" to Icons.NOTE, "Artists" to Icons.ARTIST, "Albums" to Icons.ALBUM, "Playlists" to Icons.PLAYLIST).forEachIndexed { i, (n, c) -> Chip(t(n), Yield.searchKind == i, h = 32.dp, i = c) { Yield.pickKind(i) } }
                 }
             }
         }

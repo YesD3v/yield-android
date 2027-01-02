@@ -409,20 +409,69 @@ object Yield {
     fun toggleKept(o: Open) {
         val page = o.page ?: return
         val c = page.collection ?: return
-        if (isKept(c.id)) {
-            unkeep(c.id)
-            done(tf("Removed “{0}” from your library", c.name))
-        } else {
-            change { copy(collections = listOf(c.copy(added = Store.now())) + collections) }
-            imported = imported + (c.id to page.songs)
+        if (isKept(c.id)) return unkeep(c.id)
+        change { copy(collections = listOf(c.copy(added = Store.now())) + collections) }
+        imported = imported + (c.id to page.songs)
+        saveImported()
+        done(tf("Added “{0}” to your library", c.name))
+    }
+    /**
+     * Takes a saved album or playlist out of the Library. If songs of yours are from that album it would still be there because of them, so that one goes, too.
+     * (The songs stay liked, and in their playlists.)
+     */
+    fun unkeep(id: String) {
+        val at = set.collections.indexOfFirst { it.id == id }
+        val c = set.collections.getOrNull(at) ?: return
+        val songs = imported[id]
+        imported = imported - id
+        change { copy(collections = collections.filter { it.id != id }) }
+        val by = (songs.orEmpty().map { it.artist } + c.owner).flatMap { it.split(',', '&') }.map(::albumKey).filterTo(HashSet()) { it.isNotEmpty() }
+        val gone = if (!c.kind.isAlbum) emptyList() else FromSongs.of(everySong).filter { a -> a.key == albumKey(c.name) && (by.isEmpty() || a.names.any { it in by }) && !a.isAway(set.hidden) }.map { it.away }
+        if (gone.isNotEmpty()) change { copy(hidden = hidden + gone) }
+        saveImported()
+        offer(tf("Removed “{0}” from your library. Undo?", c.name)) {
+            if (isKept(c.id)) return@offer
+            if (songs != null) imported = imported + (c.id to songs)
+            change { copy(collections = collections.toMutableList().apply { add(at.coerceAtMost(size), c) }, hidden = hidden - gone.toSet()) }
             saveImported()
-            done(tf("Added “{0}” to your library", c.name))
         }
     }
-    fun unkeep(id: String) {
-        change { copy(collections = collections.filter { it.id != id }) }
-        imported = imported - id
-        saveImported()
+    /** Takes an album out of the Library that's only there because of songs of yours. It's back when it's added by hand. */
+    private fun hideAlbum(key: String) {
+        val a = FromSongs.of(everySong).firstOrNull { it.name == key } ?: return
+        change { copy(hidden = hidden + a.away) }
+        offer(tf("Removed “{0}” from your library. Undo?", a.title)) { change { copy(hidden = hidden - a.away) } }
+    }
+    fun canLeave(i: LibItem) = i.view is View.Kept || i.key.startsWith("album:")
+    fun leaveLibrary(i: LibItem) { (i.view as? View.Kept)?.let { unkeep(it.id) } ?: hideAlbum(i.key) }
+
+    /** An album that's in the Library because songs of yours are from it. `names`: everybody on them, like the key. */
+    private class FromSongs(val key: String, val names: MutableSet<String>, val songs: MutableList<Track>) {
+        val title get() = songs.map { it.album }.minBy { it.length }
+        /** Whoever most of the songs are by. */
+        val artist get() = songs.groupingBy { it.primaryArtist }.eachCount().maxBy { it.value }.key
+        /** What the Library calls it. */
+        val name get() = "album:${albumKey(title)}|${albumKey(artist)}"
+        /** What it's called among the ones that were taken out: its name and one of its artists. (More songs of it may come, by others as well.) */
+        val away get() = "$key|${albumKey(artist.split(',', '&')[0]).takeIf { it in names } ?: names.minOrNull() ?: ""}"
+        fun isAway(hidden: List<String>) = hidden.any { h -> val (k, n) = h.substringBefore('|') to h.substringAfter('|', ""); k == key && (n in names || n.isEmpty() && names.isEmpty()) }
+
+        companion object {
+            /** Every album these songs come from: "VULTURES 1" by "¥$, Kanye West" and by "Kanye West" is one album, and two that only share a name stay apart. */
+            fun of(songs: List<Track>): List<FromSongs> {
+                val byName = LinkedHashMap<String, MutableList<FromSongs>>()
+                for (s in songs) {
+                    val key = albumKey(s.album)
+                    if (key.isEmpty() || s.album == "YouTube" || s.localPath != null) continue
+                    val names = s.artist.split(',', '&').map(::albumKey).filterTo(HashSet()) { it.isNotEmpty() }
+                    val groups = byName.getOrPut(key) { ArrayList() }
+                    val hits = groups.filter { g -> g.names.any { it in names } }
+                    groups.removeAll(hits)
+                    groups += FromSongs(key, names.apply { hits.forEach { addAll(it.names) } }, ArrayList<Track>().apply { hits.forEach { addAll(it.songs) }; add(s) })
+                }
+                return byName.values.flatten()
+            }
+        }
     }
 
     /** The songs and lists that are somebody's own, and what they heard: all of it at once. */
@@ -497,7 +546,8 @@ object Yield {
         if (key in pinned) copy(pinned = pinned - key, pinnedSongs = pinnedSongs.filter { "song:${it.key}" != key }) else copy(pinned = pinned + key, pinnedSongs = if (song != null) pinnedSongs + own(song) else pinnedSongs)
     }
 
-    val everySong by derivedStateOf { (liked + playlists.flatMap { it.tracks } + imported.values.flatten() + locals).distinctBy { it.key } }
+    /** (Songs of something that isn't saved any more would bring its album back.) */
+    val everySong by derivedStateOf { (liked + playlists.flatMap { it.tracks } + set.collections.flatMap { imported[it.id].orEmpty() } + locals).distinctBy { it.key } }
 
     // ---------------------------------------------------------------- the library's lists
 
@@ -530,27 +580,15 @@ object Yield {
         return LibItem("saved:${c.id}", c.name, sub, c.image ?: Presets.forId(c.id, c.name), View.Kept(c.id), if (c.kind.isAlbum) 1 else 0, c.added ?: "", Service.of(c.kind), ai = if (c.kind.isAlbum) ai(imported[c.id] ?: emptyList(), c.id) else null)
     }
 
-    /** Every album your songs come from: "VULTURES 1" by "¥$, Kanye West" and by "Kanye West" is one album, and two that only share a name stay apart. */
+    /** The saved albums, and every album your songs come from. */
     val libraryAlbums by derivedStateOf {
         Downloads.version
         val own = set.collections.filter { it.kind.isAlbum }
         val have = own.mapTo(HashSet()) { albumKey(it.name) }
-        class Group(val names: MutableSet<String>, val songs: MutableList<Track>)
-        val byName = HashMap<String, MutableList<Group>>()
-        for (s in everySong) {
-            val key = albumKey(s.album)
-            if (key.isEmpty() || s.album == "YouTube" || s.localPath != null || key in have) continue
-            val names = s.artist.split(',', '&').map(::albumKey).filterTo(HashSet()) { it.isNotEmpty() }
-            val groups = byName.getOrPut(key) { ArrayList() }
-            val hits = groups.filter { g -> g.names.any { it in names } }
-            groups.removeAll(hits)
-            groups += Group(names.apply { hits.forEach { addAll(it.names) } }, ArrayList<Track>().apply { hits.forEach { addAll(it.songs) }; add(s) })
-        }
-        (own.filter { whole(imported[it.id]) }.map(::kept) + byName.values.flatten().filter { whole(it.songs) }.map { g ->
-            val best = g.songs.firstOrNull { it.albumId != null && it.image != null } ?: g.songs.firstOrNull { it.albumId != null } ?: g.songs[0]
-            val title = g.songs.map { it.album }.minBy { it.length }
-            val artist = g.songs.groupingBy { it.primaryArtist }.eachCount().maxBy { it.value }.key
-            g.songs.size to LibItem("album:${albumKey(title)}|${albumKey(artist)}", title, artist, g.songs.firstNotNullOfOrNull(Links::cover), if (best.albumId != null && !cutOff) View.Album(best.albumId) else View.Named(title, artist), 1, ai = ai(g.songs, best.albumId))
+        (own.filter { whole(imported[it.id]) }.map(::kept) + FromSongs.of(everySong).filter { it.key !in have && !it.isAway(set.hidden) && whole(it.songs) }.map { a ->
+            val best = a.songs.firstOrNull { it.albumId != null && it.image != null } ?: a.songs.firstOrNull { it.albumId != null } ?: a.songs[0]
+            val (title, artist) = a.title to a.artist
+            a.songs.size to LibItem(a.name, title, artist, a.songs.firstNotNullOfOrNull(Links::cover), if (best.albumId != null && !cutOff) View.Album(best.albumId) else View.Named(title, artist), 1, ai = ai(a.songs, best.albumId))
         }.sortedWith(compareBy({ -it.first }, { it.second.title.lowercase() })).map { it.second }).sorted()
     }
 
@@ -758,7 +796,8 @@ object Yield {
     fun face(artist: String): String? {
         val name = artist.trim().lowercase()
         faces[name]?.let { return it }
-        if (name.isNotEmpty() && !cutOff && facesAsked.add(name)) work({ Ytm.findArtist(artist)?.takeIf { squash(it.title) == squash(artist) }?.image }) { r -> // only the very artist: somebody else's face would be worse than none
+        // (It takes a search: if there were many lately, it's for another time.)
+        if (name.isNotEmpty() && !cutOff && name !in facesAsked && Yt.mayLookAside() && facesAsked.add(name)) work({ Ytm.findArtist(artist)?.takeIf { squash(it.title) == squash(artist) }?.image }) { r -> // only the very artist: somebody else's face would be worse than none
             r.getOrNull()?.let { faces = faces + (name to it); Store.save("artist-photos.json") { faces } }
         }
         return null
@@ -960,39 +999,73 @@ object Yield {
         private set
     private fun silent(e: Throwable) { searchLimited = searchLimited == true || (e as? Trouble)?.limited == true }
     private var asked = ""
+    /** The words everything was asked for, not just the songs; and the ones whose songs are here. */
+    private var whole = ""
+    private var answered = ""
     private var searchJob: Job? = null
 
     fun search(q: String, now: Boolean = false) {
         query = q
         searchJob?.cancel()
         val want = q.trim()
-        if (want.isEmpty()) { foundSongs = emptyList(); foundTiles = emptyList(); searchBusy = false; asked = ""; return }
+        if (want.isEmpty()) { foundSongs = emptyList(); foundTiles = emptyList(); searchBusy = false; asked = ""; whole = ""; answered = ""; return }
         // A pasted link is opened instead.
-        // (Asked for again when a part of it wasn't answered.)
-        if (want == asked && !(now && searchLimited != null) || Links.parse(want) != null) return
+        if (Links.parse(want) != null) { searchBusy = false; return }
+        // (Back at what's here or on its way. It's asked for again when a part of it wasn't answered.)
+        if (want == whole && !(now && searchLimited != null)) { searchBusy = answered != want; return }
+        if (now && searchLimited != null) Asked.knock()
         searchBusy = true
         searchDown = false
         searchLimited = null
+        val low = want.lowercase()
         searchJob = scope.launch {
-            if (!now) delay(170)
+            if (!now) delay(380)
             asked = want
+            whole = ""
             searchAi = false
-            val songs = launch {
-                val r = withContext(hands) { runCatching { Ytm.searchSongs(want) } }
+            // (Typing on doesn't stop this: what comes of it is shown until there's something newer.)
+            val songs = scope.launch {
+                val r = withContext(hands) { runCatching { Ytm.lately("songs $low") { Ytm.searchSongs(want) } } }
                 if (asked != want) return@launch
-                val s = r.getOrDefault(emptyList())
-                foundSongs = s
+                foundSongs = r.getOrDefault(emptyList())
                 // (Nothing answered: that's something else than nothing found, and the same words can be asked for again.)
                 searchDown = r.isFailure
-                r.exceptionOrNull()?.let { Store.log("search: ${it.message}"); silent(it); asked = "" }
-                searchBusy = false
-                s.take(2).forEach { Yt.warm(it) }
-                s.take(12).asReversed().forEach { Ai.look(it, true) }
+                answered = want
+                r.exceptionOrNull()?.let { Store.log("search: ${it.message}"); silent(it); asked = ""; whole = "" }
+                if (query.trim() == want) searchBusy = false
             }
-            val parts = listOf({ Ytm.searchArtists(want).take(6) }, { Ytm.searchAlbums(want).take(12) }, { Ytm.searchPlaylists(want).take(12) }).map { f -> kotlinx.coroutines.CompletableDeferred<List<Tile>>().also { d -> launch(hands) { d.complete(runCatching(f).onFailure { e -> scope.launch { if (query.trim() == want) silent(e) } }.getOrDefault(emptyList())) } } }
-            val tiles = parts.flatMap { it.await() }
-            if (asked == want || searchDown && query.trim() == want) foundTiles = tiles
+            // Whoever is still typing doesn't need the rest: artists, albums and playlists, and a closer look at the songs. That's most of the questions of a search.
+            if (!now) delay(450)
+            // (Also when the songs weren't answered: what was found for other words goes in any case.)
+            whole = want
+            have.fill(false)
+            newTiles = false
+            tab(want)
             songs.join()
+            if (asked == want) { foundSongs.take(2).forEach { Yt.warm(it) }; foundSongs.take(12).asReversed().forEach { Ai.look(it, true) } }
+        }
+    }
+    /** Which tabs were asked for (All, Songs, Artists, Albums, Playlists), and whether the tiles are this search's already. */
+    private val have = BooleanArray(5)
+    private var newTiles = false
+    fun pickKind(k: Int) { searchKind = k; if (whole.isNotEmpty() && whole == query.trim()) tab(whole) }
+    /** Asks for what the open tab shows, if it isn't here yet: a bit of everything for "All", and more of it for a single kind. */
+    private fun tab(want: String) {
+        val k = searchKind.coerceIn(0, 4)
+        if (have[k]) return
+        have[k] = true
+        // (Songs are here already. What was found for other words isn't shown later.)
+        if (k == 1) { if (!newTiles) foundTiles = emptyList(); return }
+        val kinds = listOf(TileKind.Artist, TileKind.Album, TileKind.Playlist)
+        val (what, low) = listOf("all", "", "artists", "albums", "playlists")[k] to want.lowercase()
+        work({ Ytm.lately("$what $low") { if (k == 0) Ytm.searchAll(want) else Ytm.search(want, kinds[k - 2]) } }) { r ->
+            if (whole != want && !(searchDown && query.trim() == want)) return@work
+            val old = if (newTiles) foundTiles else emptyList()
+            newTiles = true
+            r.exceptionOrNull()?.let { Store.log("search: no $what: ${it.message}"); silent(it); have[k] = false }
+            val found = r.getOrNull()
+            // (All there is of a kind doesn't give way to a few of it.)
+            foundTiles = kinds.flatMapIndexed { n, kind -> (if (found != null && (k == n + 2 || k == 0 && !have[n + 2])) found else old).filter { it.kind == kind } }
         }
     }
     /** What your library has for it. */
@@ -1040,14 +1113,17 @@ object Yield {
 
     /** Looks the songs up on YouTube one after the other. With doubts, a notice offers to go through them. */
     fun check(name: String, songs: List<Track>, quietly: Boolean) {
-        val all = songs.filter { it.localPath == null && (it.spotifyId != null || it.youtubeId == null) && it.title.isNotBlank() }.distinctBy { it.key }.take(if (quietly) 400 else 5000)
+        val all = songs.filter { it.localPath == null && (it.spotifyId != null || it.youtubeId == null) && it.title.isNotBlank() && !(quietly && Yt.known(it) != null) }.distinctBy { it.key }.take(if (quietly) 400 else 5000)
         if (all.isEmpty()) { if (!quietly) done(t("Nothing to check: these songs come straight from YouTube Music")); return }
-        val n = if (quietly) 0 else working(tf("Checking “{0}”", name))
+        val n = if (quietly) 0 else working(tf(if (all.size > Yt.SEARCHES) "Checking “{0}” slowly, so YouTube keeps answering" else "Checking “{0}”", name))
+        var refused = false
         work({
-            val pool = Executors.newFixedThreadPool(if (quietly) 2 else 4)
+            val pool = Executors.newFixedThreadPool(if (quietly) 1 else 2)
             var failed = 0
             val found = all.mapIndexed { i, s -> pool.submit<Pair<Track, Triple<String?, String?, List<Candidate>>>?> {
-                if (failed > 8) null else try { (s to Yt.review(s)).also { if (quietly) Thread.sleep(150) else scope.launch { progress(n, null, (i + 1f) / all.size) } } } catch (_: IOException) { failed++; null }
+                // (Not all at once: whoever searches too much isn't answered any more, and then songs don't play either.)
+                if (!refused && !Yt.maySearch()) refused = true
+                if (refused || failed > 8) null else try { (s to Yt.review(s)).also { if (quietly) Thread.sleep(150) else scope.launch { progress(n, null, (i + 1f) / all.size) } } } catch (_: IOException) { failed++; null }
             } }.mapNotNull { it.get() }
             pool.shutdown()
             found
@@ -1055,7 +1131,7 @@ object Yield {
             if (!quietly) drop(n)
             val found = r.getOrDefault(emptyList())
             val new = found.mapNotNull { (s, a) -> a.second?.let { Doubt(s, it, a.third.take(5), a.first) } }
-            if (new.isEmpty()) { if (!quietly) done(tf("All {0} songs look right", all.size)); return@work }
+            if (new.isEmpty()) { if (!quietly) { if (refused) fail(t("Couldn't check all of the songs"), Trouble.Refused()) else done(tf("All {0} songs look right", all.size)) }; return@work }
             doubts = new
             doubtNote = if (new.size == 1) tf("1 of the {0} songs in “{1}” may not be the right one.", all.size, name) else tf("{0} of the {1} songs in “{2}” may not be the right ones.", new.size, all.size, name)
             if (quietly) offer(if (new.size == 1) t("1 imported song may be the wrong one. Check it?") else tf("{0} imported songs may be the wrong ones. Check them?", new.size)) { reviewing = true } else reviewing = true
@@ -1197,7 +1273,7 @@ object Yield {
             (o.view as? View.Mine)?.let { v -> add(Item.Line); add(Item.Do(Icons.EDIT, t("Edit")) { edit(v.id) }) }
             if (o.songs.any { it.localPath == null && (it.spotifyId != null || it.youtubeId == null) }) add(Item.Do(Icons.HELP, t("Check for wrong songs")) { check(page.title, o.songs, false) })
             (o.view as? View.Mine)?.let { v -> add(Item.Sure(Icons.REMOVE, t("Delete"), t("Sure? Tap again to delete")) { deletePlaylist(v.id) }) }
-            (o.view as? View.Kept)?.let { v -> add(Item.Line); add(Item.Sure(Icons.REMOVE, t("Remove from Library"), t("Sure? Tap again to remove")) { unkeep(v.id); back() }) }
+            (o.view as? View.Kept)?.let { v -> add(Item.Line); add(Item.Do(Icons.REMOVE, t("Remove from Library"), red = true) { unkeep(v.id); back() }) }
         }, at = at)
     }
     val SORTS = listOf("As it is", "Title", "Artist", "Album", "Length", "Newest first")
@@ -1221,8 +1297,8 @@ object Yield {
             (i.view as? View.Kept)?.let { v ->
                 add(Item.Line)
                 set.collections.firstOrNull { it.id == v.id }?.let(Links::address)?.let { l -> add(Item.Do(Icons.SHARE, t("Share")) { share(i.title, l) }) }
-                add(Item.Sure(Icons.REMOVE, t("Remove from Library"), t("Sure? Tap again to remove")) { unkeep(v.id) })
             }
+            if (canLeave(i)) { if (i.view !is View.Kept) add(Item.Line); add(Item.Do(Icons.REMOVE, t("Remove from Library"), red = true) { leaveLibrary(i) }) }
         }, i.title, i.subtitle, image = i.image, open = { i.view?.let { go(it, i.image, i.title) } }, at = at, round = i.group == 3)
     }
 

@@ -1772,5 +1772,8 @@
   "No device is connected. Sync one in Settings, Device Sync": "Nenhum aparelho conectado. Sincronize um em Configurações, Sincronizar aparelhos",
   "You're controlling {0}": "Você está controlando {0}",
   "Not in this network right now": "Não está nesta rede agora",
-  "Keep your devices alike, and control one from the other.": "Mantenha seus aparelhos iguais e controle um pelo outro."
+  "Keep your devices alike, and control one from the other.": "Mantenha seus aparelhos iguais e controle um pelo outro.",
+  "Removed “{0}” from your library. Undo?": "“{0}” removido da sua biblioteca. Desfazer?",
+  "Checking “{0}” slowly, so YouTube keeps answering": "Conferindo “{0}” devagar, para o YouTube continuar respondendo",
+  "Couldn't check all of the songs": "Não foi possível conferir todas as músicas"
 }

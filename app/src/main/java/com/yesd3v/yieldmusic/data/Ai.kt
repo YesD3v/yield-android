@@ -241,7 +241,7 @@ object Ai {
         /** Whether anything may be asked now. */
         fun open(lookedFor: Boolean, now: Long): Boolean {
             while (asked.isNotEmpty() && now - asked.first().first > IN) asked.removeFirst()
-            return asked.size < MOST && (lookedFor || asked.count { !it.second } < OWN) && (notBefore == 0L || now >= notBefore) && !Net.gone
+            return asked.size < MOST && !Asked.crowded && (lookedFor || asked.count { !it.second } < OWN) && (notBefore == 0L || now >= notBefore) && !Net.gone
         }
 
         /** The song that's asked about next: what was looked for before the rest, and somebody new before somebody's second one. */

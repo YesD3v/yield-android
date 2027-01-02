@@ -66,6 +66,8 @@ object Play : Engine.Listener {
         private set
     var shuffle by mutableStateOf(false)
         private set
+    /** It came with a list's own shuffle button, so it's for that list only. The player's button leaves it on for every list. */
+    private var shuffleOnce = false
     var smart by mutableStateOf(false)
         private set
     var repeat by mutableStateOf(Repeat.Off)
@@ -123,6 +125,8 @@ object Play : Engine.Listener {
         val songs = withoutAi(all)
         if (songs.isEmpty()) return
         val from = start?.let { i -> if (songs.size == all.size) i else all.take(i).count { !Ai.hides(it) }.let { if (it < songs.size) it else 0 } }
+        // A song was picked out of a list: what's under it comes next.
+        if (from != null && shuffleOnce) { shuffle = false; smart = false; shuffleOnce = false }
         list = ArrayList(songs)
         queued.clear()
         picks.clear()
@@ -143,7 +147,7 @@ object Play : Engine.Listener {
     }
 
     fun all(songs: List<Track>, shuffled: Boolean) {
-        if (shuffled) shuffle = true else if (shuffle && !smart) shuffle = false
+        if (!shuffled) { if (!smart) shuffle = false } else if (!shuffle) { shuffle = true; shuffleOnce = true }
         list(songs, if (shuffle) null else 0, false)
     }
 
@@ -292,6 +296,7 @@ object Play : Engine.Listener {
 
     /** Off, shuffle, smart shuffle (songs like the list's mixed in), off again. */
     fun toggleShuffle() {
+        shuffleOnce = false
         if (shuffle && !smart && Yield.set.taste.smartShuffle) {
             smart = true
             Yield.done(t("Smart shuffle: songs like these are mixed in"))
@@ -450,6 +455,8 @@ object Play : Engine.Listener {
         val s = current ?: return
         Store.log("play: ${s.title}: ${e.message}")
         val at = position
+        // This one is over: it's the next that didn't come. That one gets its own tries, and is the one that's named.
+        if (length > 0 && at > length - 1.5 && repeat != Repeat.One && (comingCount > 0 || repeat == Repeat.All)) { record(whole = true); return skip(false) }
         if (e is Trouble.Down || Yield.cutOff) {
             // Every other song from the internet would fail the same way. This one is tried a few times, then it's on to what's on this phone.
             Net.doubt()
@@ -466,8 +473,6 @@ object Play : Engine.Listener {
             Yield.later(WAITS[tries++]) { Yield.drop(n); if (current === s && !playing && Engine.player.playWhenReady) start(s, at, false) }
             return
         }
-        // This one is over: it's the next that didn't come. That one gets a try of its own.
-        if (length > 0 && at > length - 1.5) { record(whole = true); return skip(false) }
         // It broke off in the middle: fetched again and continued from there, once.
         if (!again && at > 1) { again = true; return start(s, at, false) }
         failures++
@@ -562,11 +567,12 @@ object Play : Engine.Listener {
     fun save() {
         val c = current ?: return
         val (l, o, a, q, b) = listOf(list.toList(), order.toList(), at, queued.toList(), before.toList())
+        val once = shuffleOnce
         val (pos, sh, sm, re, pk) = listOf(position, shuffle, smart, repeat.ordinal, list.indices.filter { list[it].key in picks })
         @Suppress("UNCHECKED_CAST")
         Store.save("session.json") {
             obj("Context" to (l as List<Track>).map { it.json() }, "Order" to o, "OrderPos" to a, "UpNext" to (q as List<Track>).map { it.json() }, "History" to (b as List<Track>).map { it.json() }, "Current" to c.json(),
-                "PositionSeconds" to pos, "Shuffle" to sh, "SmartShuffle" to sm, "Picks" to pk, "Repeat" to re)
+                "PositionSeconds" to pos, "Shuffle" to sh, "ShuffleOnce" to once, "SmartShuffle" to sm, "Picks" to pk, "Repeat" to re)
         }
     }
 
@@ -582,6 +588,8 @@ object Play : Engine.Listener {
         picks = j["Picks"].list.mapNotNullTo(HashSet()) { list.getOrNull(it.int ?: -1)?.key }
         shuffle = j["Shuffle"].bool ?: false
         smart = shuffle && j["SmartShuffle"].bool ?: false
+        // (Up to 2027.1.1 it wasn't said where it came from, and it stayed on for good.)
+        shuffleOnce = shuffle && j["ShuffleOnce"].bool ?: !smart
         repeat = Repeat.entries[(j["Repeat"].int ?: 0).coerceIn(0, 2)]
         resumeAt = j["PositionSeconds"].num ?: 0.0
         length = c.duration

@@ -121,7 +121,7 @@ class CarryTest {
         assertEquals(n.json(), Carry.taken(n, Json(n.json())).json())
         // Every setting goes along, belongs to the phone, or goes another way.
         val stays = setOf("Welcomed", "OfflineMode", "CacheLimitMb", "ShowLocal", "UpdatesAuto", "SkippedUpdate", "ProxyMode", "Proxy", "ProxyOnlyYoutube")
-        val otherwise = setOf("SavedCollections", "PinnedLibrary", "PinnedSongs", "RecentTiles", "MixOwn", "MixImage")
+        val otherwise = setOf("SavedCollections", "PinnedLibrary", "PinnedSongs", "HiddenAlbums", "RecentTiles", "MixOwn", "MixImage")
         for (k in Settings().json().keys) assertEquals(k, 1, listOf(k in Carry.TAKEN, k in Carry.GROWING, k in stays, k in otherwise).count { it })
     }
 

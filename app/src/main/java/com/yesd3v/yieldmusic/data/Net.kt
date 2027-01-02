@@ -140,8 +140,20 @@ object Net {
     fun bytes(url: String, vararg headers: Pair<String, String>) = send(request(url, headers).build())
     fun text(url: String, vararg headers: Pair<String, String>) = bytes(url, *headers).decodeToString()
     fun json(url: String, vararg headers: Pair<String, String>) = read(bytes(url, *headers))
-    fun post(url: String, body: Any?, vararg headers: Pair<String, String>) =
-        read(send(request(url, headers).post(Json.write(body).encodeToByteArray().toRequestBody(JSON)).build()))
+    fun post(url: String, body: Any?, vararg headers: Pair<String, String>): Json {
+        allowed()
+        val kind = url.substringAfter("/youtubei/v1/", "").substringBefore('?')
+        if (kind == "search" && !Asked.maySearch()) throw Trouble.Status(403)
+        if (kind.isNotEmpty()) Asked.add(kind)
+        try {
+            return read(send(request(url, headers).post(Json.write(body).encodeToByteArray().toRequestBody(JSON)).build())).also { if (kind == "search") Asked.searched(false) }
+        } catch (e: Trouble.Status) {
+            val no = e.code == 403 || e.code == 429
+            if (kind.isNotEmpty() && no) Asked.refused(kind, e.code)
+            if (kind == "search") Asked.searched(no)
+            throw e
+        }
+    }
     fun form(url: String, form: List<Pair<String, String>>, vararg headers: Pair<String, String>) =
         read(send(request(url, headers).post(FormBody.Builder().apply { form.forEach { add(it.first, it.second) } }.build()).build()))
 
