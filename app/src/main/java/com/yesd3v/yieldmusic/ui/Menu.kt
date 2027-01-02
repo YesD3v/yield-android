@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,6 +64,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -83,37 +87,49 @@ fun MenuLayer() {
     val m = Yield.menu
     var kept by remember { mutableStateOf<Yield.Menu?>(null) }
     val v = remember { Animatable(0f) }
-    LaunchedEffect(m) { if (m != null) { kept = m; v.animateTo(1f, springy(430f, 0.8f)) } else if (kept != null) { v.animateTo(0f, glide(170)); kept = null } }
+    val focus = LocalFocusManager.current
+    val keys = LocalSoftwareKeyboardController.current
+    LaunchedEffect(m) { if (m != null) { focus.clearFocus(); keys?.hide(); kept = m; v.animateTo(1f, springy(430f, 0.8f)) } else if (kept != null) { v.animateTo(0f, glide(170)); kept = null } }
     val n = m ?: kept ?: return
     BackHandler(m != null) { Yield.menu = null }
     val top = topInset() + 10.dp
-    val low = bottomInset() + 14.dp
+    val nav = bottomInset()
+    val ime = WindowInsets.ime
     val card = n.title.isNotEmpty()
     val from = n.at
     androidx.compose.runtime.key(n) {
+        var inside by remember { mutableStateOf<Item.More?>(null) }
+        val anchorY = remember { IntArray(1) { -1 } }
+        BackHandler(inside != null) { inside = null }
         Layout({
             Box(Modifier.fillMaxSize().veil({ v.value.coerceIn(0f, 1f) }).wall { Yield.menu = null })
-            Panel(n, Modifier.width(272.dp))
+            Panel(n, inside, { inside = it }, Modifier.width(272.dp))
             if (card) Card(n)
         }) { ms, c ->
             val (w, h) = c.maxWidth to c.maxHeight
+            val low = maxOf(nav.roundToPx(), ime.getBottom(this)) + 14.dp.roundToPx()
             val veil = ms[0].measure(c)
             val side = 34.dp.roundToPx()
             val held = ms.getOrNull(2)?.measure(Constraints.fixedWidth(w - 2 * side))
             val gap = 10.dp.roundToPx()
-            val room = h - top.roundToPx() - low.roundToPx() - (held?.let { it.height + gap } ?: 0)
-            val panel = ms[1].measure(Constraints(maxWidth = w - 2 * side, maxHeight = room.coerceAtMost((h * 0.66f).toInt())))
+            val room = h - top.roundToPx() - low - (held?.let { it.height + gap } ?: 0)
+            val panel = ms[1].measure(Constraints(maxWidth = w - 2 * side, maxHeight = room.coerceIn(0, (h * 0.66f).toInt())))
             val all = panel.height + (held?.let { it.height + gap } ?: 0)
-            val (lo, hi) = top.roundToPx() to (h - low.roundToPx() - all).coerceAtLeast(top.roundToPx())
+            val (lo, hi) = top.roundToPx() to (h - low - all).coerceAtLeast(top.roundToPx())
             val at = from ?: Rect(w / 2f, h / 2f, w / 2f, h / 2f)
             val x: Int
             val y: Int
-            if (held != null) { x = side; y = (at.top.toInt() - 14.dp.roundToPx()).coerceIn(lo, hi) }
-            else {
+            if (held != null) {
+                x = side
+                val want = if (inside != null && anchorY[0] >= 0) anchorY[0] else at.top.toInt() - 14.dp.roundToPx()
+                y = want.coerceIn(lo, hi)
+            } else {
                 x = (at.right.toInt() - panel.width).coerceIn(12.dp.roundToPx(), w - panel.width - 12.dp.roundToPx())
                 val under = at.bottom.toInt() + 8.dp.roundToPx()
-                y = if (from == null) hi else if (under <= hi) under else (at.top.toInt() - 8.dp.roundToPx() - panel.height).let { if (it >= lo) it else hi }
+                val raw = if (from == null) hi else if (under <= hi) under else (at.top.toInt() - 8.dp.roundToPx() - panel.height).let { if (it >= lo) it else hi }
+                y = if (inside != null && anchorY[0] >= 0) anchorY[0].coerceIn(lo, hi) else raw
             }
+            if (inside == null) anchorY[0] = y
             layout(w, h) {
                 veil.place(0, 0)
                 val py = y + (held?.let { it.height + gap } ?: 0)
@@ -163,10 +179,8 @@ fun Modifier.slimBar(s: ScrollState, colors: Colors) = drawWithContent {
 }
 
 @Composable
-private fun Panel(n: Yield.Menu, modifier: Modifier) {
+private fun Panel(n: Yield.Menu, inside: Item.More?, setInside: (Item.More?) -> Unit, modifier: Modifier) {
     val colors = LocalColors.current
-    var inside by remember { mutableStateOf<Item.More?>(null) }
-    BackHandler(inside != null) { inside = null }
     Box(modifier.frost(SoftShape(22.dp), { it.menu }, 34.dp).wall()) {
         AnimatedContent(inside, transitionSpec = {
             val on = if (targetState != null) 1 else -1
@@ -175,12 +189,12 @@ private fun Panel(n: Yield.Menu, modifier: Modifier) {
             val s = rememberScrollState()
             Column(Modifier.slimBar(s, colors).clipToBounds().verticalScroll(s, overscrollEffect = rememberRubber()).padding(vertical = 7.dp)) {
                 if (more != null) {
-                    Entry(Icons.BACK, more.text, "", { it.subtle }, bold = true) { inside = null }
+                    Entry(Icons.BACK, more.text, "", { it.subtle }, bold = true) { setInside(null) }
                     Rule()
                 }
                 for (i in remember(more) { more?.items?.invoke() ?: n.items }) when (i) {
                     is Item.Do -> Entry(i.icon, i.text, i.about, { if (i.red) it.error else it.text }) { Yield.menu = null; i.act() }
-                    is Item.More -> Entry(i.icon, i.text, i.about, { it.text }, true) { inside = i }
+                    is Item.More -> Entry(i.icon, i.text, i.about, { it.text }, true) { setInside(i) }
                     is Item.Pair -> Row(Modifier.fillMaxWidth().height(70.dp)) { Big(i.a, Modifier.weight(1f)); Spacer(Modifier.width(1.dp).height(46.dp).align(Alignment.CenterVertically).drawBehind { drawRect(colors.p.divider) }); Big(i.b, Modifier.weight(1f)) }
                     is Item.Sure -> Asks(i)
                     Item.Line -> Rule()

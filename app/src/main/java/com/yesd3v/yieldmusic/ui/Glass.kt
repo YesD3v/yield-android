@@ -68,6 +68,14 @@ fun Modifier.behind(b: Behind) = onGloballyPositioned { b.at = it.positionInRoot
 private const val SMALL = 4f
 private const val ROOM = 14f
 
+private class GlassCache {
+    var r = -1f
+    var effect: BlurEffect? = null
+    var edge: List<Pair<Float, Color>>? = null
+    var edgeV = -1f
+    var edgeBrush: Brush? = null
+}
+
 /**
  * Frosted glass over what's behind it, in Liquid glass; a solid plate in Halftone. The blur is made at a quarter of the size: nobody can tell,
  * and it's quick enough for every frame.
@@ -78,6 +86,7 @@ fun Modifier.frost(shape: Shape, tint: (Palette) -> Color, blur: Dp = 26.dp, sol
     val small = rememberGraphicsLayer()
     var at by remember { mutableStateOf(Offset.Zero) }
     val path = remember { Path() }
+    val cache = remember { GlassCache() }
     this.onGloballyPositioned { at = it.positionInRoot() }.drawBehind {
         val p = colors.p
         val v = shown()
@@ -87,7 +96,8 @@ fun Modifier.frost(shape: Shape, tint: (Palette) -> Color, blur: Dp = 26.dp, sol
         when (o) { is Outline.Generic -> path.addPath(o.path); is Outline.Rounded -> path.addRoundRect(o.roundRect); is Outline.Rectangle -> path.addRect(o.rect) }
         if (p.glass && behind != null && canBlur) {
             val r = blur.toPx() / SMALL
-            small.renderEffect = BlurEffect(r, r, TileMode.Mirror)
+            val fx = cache.effect?.takeIf { cache.r == r } ?: BlurEffect(r, r, TileMode.Mirror).also { cache.r = r; cache.effect = it }
+            if (small.renderEffect !== fx) small.renderEffect = fx
             small.alpha = v
             // A little of what's around it counts too, but only where there is something: what isn't there would let the page through.
             val all = behind.layer.size
@@ -109,7 +119,10 @@ fun Modifier.frost(shape: Shape, tint: (Palette) -> Color, blur: Dp = 26.dp, sol
             if (p.glass) drawPath(path, Brush.verticalGradient(listOf(w.copy(alpha = (if (p.light) 0.62f else 0.2f) * v * glow), w.copy(alpha = (if (p.light) 0.42f else 0.1f) * v * glow))))
             val (a, b, c) = if (p.glass) if (p.light) Triple(0.95f, 0.6f, 0.2f) else Triple(0.42f, 0.14f, 0f) else Triple(0.16f, 0.05f, 0f)
             drawPath(path, Brush.verticalGradient(0f to w.copy(alpha = a * v), 0.7f to w.copy(alpha = b * v), 1f to w.copy(alpha = c * v)), style = Stroke(1.dp.toPx()))
-        } else if (line && p.edge.isNotEmpty()) drawPath(path, Brush.verticalGradient(*p.edge.map { it.first to it.second.fade(v) }.toTypedArray()), style = Stroke(1.dp.toPx()))
+        } else if (line && p.edge.isNotEmpty()) {
+            val brush = cache.edgeBrush?.takeIf { cache.edge == p.edge && cache.edgeV == v } ?: Brush.verticalGradient(*p.edge.map { it.first to it.second.fade(v) }.toTypedArray()).also { cache.edge = p.edge; cache.edgeV = v; cache.edgeBrush = it }
+            drawPath(path, brush, style = Stroke(1.dp.toPx()))
+        }
         else if (line) drawPath(path, p.accent.fade(0.16f * v), style = Stroke(1.dp.toPx()))
     }
 }
