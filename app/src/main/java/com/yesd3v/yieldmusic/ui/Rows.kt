@@ -5,6 +5,7 @@ package com.yesd3v.yieldmusic.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -34,21 +35,28 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,6 +74,7 @@ import com.yesd3v.yieldmusic.data.Yt
 import com.yesd3v.yieldmusic.data.t
 import com.yesd3v.yieldmusic.look.Icons
 import com.yesd3v.yieldmusic.look.fade
+import kotlinx.coroutines.launch
 
 /** How far words stay from the screen's sides. */
 val Side = 20.dp
@@ -181,13 +190,81 @@ fun GotMark(s: Track, size: Dp = 18.dp) {
     }) else if (Downloads.has(s.key)) Spacer(Modifier.size(size).drawBehind { drawCircle(colors.p.text.copy(alpha = 0.16f)); icon(Icons.DOWNLOAD, center, this.size.minDimension * 0.68f, colors.p.subtle, 0.6f) })
 }
 
-/** A song in a list: a tap plays it, held it shows its menu, and so do the three dots. */
+private val QUEUE_SWIPE_THRESHOLD = 80.dp
+private val QUEUE_SWIPE_MAX = 114.dp
+
+/** Maps raw right-swipe drag pixels to displayed offset with resistance past [threshold]. */
+internal fun queueSwipeOffset(raw: Float, threshold: Float, maxPull: Float): Float {
+    val shown = if (raw <= 0f) 0f else if (raw <= threshold) raw else threshold + (raw - threshold) * 0.22f
+    return shown.coerceAtMost(maxPull)
+}
+
+/** A song row that can be swiped left past [QUEUE_SWIPE_THRESHOLD] to add it to the queue. */
+@Composable
+private fun Queued(modifier: Modifier, onQueue: () -> Unit, content: @Composable () -> Unit) {
+    val x = remember { Animatable(0f) }
+    var armed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val colors = LocalColors.current
+    val density = LocalDensity.current
+    val hap = LocalHapticFeedback.current
+    val act by rememberUpdatedState(onQueue)
+    val threshold = with(density) { QUEUE_SWIPE_THRESHOLD.toPx() }
+    val maxPull = with(density) { QUEUE_SWIPE_MAX.toPx() }
+    Box(modifier.pointerInput(threshold, maxPull) {
+        var raw = 0f
+        var over = false
+        detectHorizontalDragGestures(
+            onDragStart = { raw = 0f; over = false; armed = false },
+            onDragEnd = {
+                val fire = over
+                raw = 0f
+                over = false
+                armed = false
+                scope.launch { x.animateTo(0f, springy(460f, 0.78f)) }
+                if (fire) act()
+            },
+            onDragCancel = {
+                raw = 0f
+                over = false
+                armed = false
+                scope.launch { x.animateTo(0f, springy(460f, 0.78f)) }
+            },
+        ) { c, d ->
+            c.consume()
+            raw = (raw - d).coerceAtLeast(0f)
+            val now = raw >= threshold
+            if (now != over) {
+                over = now
+                armed = now
+                if (now) hap.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            }
+            val target = -queueSwipeOffset(raw, threshold, maxPull)
+            scope.launch { x.snapTo(target) }
+        }
+    }.drawBehind {
+        val v = -x.value
+        if (v > 0f) {
+            val on = (v / threshold).coerceIn(0f, 1f)
+            drawRoundRect(
+                colors.p.accent.copy(alpha = if (armed) 0.28f else 0.12f + 0.10f * on),
+                Offset(size.width - v + 6.dp.toPx(), 5.dp.toPx()),
+                Size((v - 14.dp.toPx()).coerceAtLeast(0f), size.height - 10.dp.toPx()),
+                CornerRadius(12.dp.toPx()),
+            )
+            if (v > 42.dp.toPx()) icon(Icons.PLAY_LAST, Offset(size.width - 32.dp.toPx(), center.y), (17f + 4f * on).dp.toPx(), colors.p.accent.fade(on))
+        }
+    }.graphicsLayer { translationX = x.value }) { content() }
+}
+
+/** A song in a list: a tap plays it, swipe left queues it, held it shows its menu, and so do the three dots. */
 @Composable
 fun SongRow(s: Track, number: Int?, playlist: String? = null, modifier: Modifier = Modifier, note: String? = null, side: Dp = Side, tail: (@Composable () -> Unit)? = null, tap: () -> Unit) {
     val now = Stage.current?.key == s.key
     val away = Yield.isAway(s)
     val gray = !away && Yield.silent(s)
-    Row(modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, "${s.title}, ${s.artist}", held = { Yield.menu(s, playlist, it) }, down = { Yt.warm(s, true) }, act = { if (!Stage.staysSilent(s)) tap() }).graphicsLayer { alpha = if (away) 0.4f else 1f }, verticalAlignment = Alignment.CenterVertically) {
+    Queued(modifier, onQueue = { if (!Stage.staysSilent(s)) Stage.queue(listOf(s), false) }) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).tap(0.985f, "${s.title}, ${s.artist}", held = { Yield.menu(s, playlist, it) }, down = { Yt.warm(s, true) }, act = { if (!Stage.staysSilent(s)) tap() }).graphicsLayer { alpha = if (away) 0.4f else 1f }, verticalAlignment = Alignment.CenterVertically) {
         // Liked songs have a small heart at the very side.
         Box(Modifier.width(side), Alignment.Center) { if (Yield.isLiked(s)) Ico(Icons.HEART_FULL, 10.dp) { it.accent.fade(0.85f) } }
         if (number != null) Box(Modifier.width(30.dp).gray(gray), Alignment.CenterStart) { if (now) PlayingMark(18.dp) else Txt("$number", type(15f, 500)) { it.subtle } }
@@ -203,6 +280,7 @@ fun SongRow(s: Track, number: Int?, playlist: String? = null, modifier: Modifier
         GotMark(s)
         if (tail != null) tail() else IconButton(Icons.DOTS_THREE, t("More"), box = 46.dp, icon = 20.dp) { Yield.menu(s, playlist, card = true) }
         Spacer(Modifier.width((side - 13.dp).coerceAtLeast(0.dp)))
+    }
     }
 }
 
