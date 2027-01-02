@@ -20,8 +20,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -100,6 +103,30 @@ class SyncTest {
         val (p, q) = one(48533, 48534, c) to one(48534, 48533, c, Seal.random(32))
         assertEquals(null, c.next(3))
         p.stop(); q.stop()
+    }
+
+    @Test fun wireQuietPausesDiscoveryUntilWoken() {
+        val lo = InetAddress.getByName("127.0.0.1")
+        val sink = DatagramSocket(InetSocketAddress(lo, 0)).apply { soTimeout = 200 }
+        val w = Wire({ here(48535, sink.localPort) }, listOf(Wire.Peer(Seal.random(32), null, false)), 48535) {}
+        try {
+            val buf = DatagramPacket(ByteArray(1500), 1500)
+            // Initial discovery packet arrives.
+            sink.receive(buf)
+            w.quiet(true)
+            Thread.sleep(100)
+            while (true) { try { sink.receive(buf) } catch (_: SocketTimeoutException) { break } }
+            sink.soTimeout = 450
+            val timedOut = try { sink.receive(buf); false } catch (_: SocketTimeoutException) { true }
+            assertTrue(timedOut)
+            w.quiet(false)
+            sink.soTimeout = 2000
+            sink.receive(buf)
+            assertTrue(String(buf.data, 0, buf.length).contains("yield-sync"))
+        } finally {
+            w.stop()
+            sink.close()
+        }
     }
 
     private fun at(days: Long) = java.time.Instant.now().minusSeconds(days * 86_400).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()

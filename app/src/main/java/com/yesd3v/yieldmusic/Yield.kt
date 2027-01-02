@@ -37,6 +37,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 enum class Tab { Home, Explore, Library, Search }
@@ -131,10 +134,20 @@ object Yield {
     lateinit var context: Context
         private set
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val hands = Executors.newFixedThreadPool(12) { Thread(it, "work").apply { isDaemon = true } }.asCoroutineDispatcher()
+    private val hands = ThreadPoolExecutor(12, 12, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { Thread(it, "work").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }.asCoroutineDispatcher()
     private var numbers = 0L
     fun number() = ++numbers
     private val started = SystemClock.elapsedRealtime()
+    var inFront = false
+        private set
+    private var watchJob: Job? = null
+    private fun startWatch() { if (watchJob?.isActive != true) watchJob = scope.launch { while (inFront) { delay(60_000); tick() } } }
+    private fun tick() { if (!ready || !inFront) return; if (home.day != Store.today && set.taste.newPicks == "daily") buildHome(); Releases.watch(); Updates.watch() }
+    fun front(now: Boolean) {
+        if (inFront == now) return
+        inFront = now
+        if (now) { if (ready) { tick(); startWatch() } } else { watchJob?.cancel(); watchJob = null }
+    }
 
     /** Does something slow elsewhere, and goes on here with what came of it. */
     fun <T> work(work: () -> T, then: (Result<T>) -> Unit): Job = scope.launch { then(withContext(hands) { runCatching(work) }) }
@@ -158,7 +171,7 @@ object Yield {
         private set
     var locals by mutableStateOf<List<Track>>(emptyList())
     private var faces by mutableStateOf<Map<String, String>>(emptyMap())
-    private val facesAsked = HashSet<String>()
+    private val facesAsked = LinkedHashSet<String>()
     var ready by mutableStateOf(false)
         private set
 
@@ -209,7 +222,7 @@ object Yield {
             home = h
             playlists = p
             imported = i
-            val (listens, photos) = withContext(hands) { Store.load("listening.json").list.map(Listen::read) to Store.load("artist-photos.json").map.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap() }
+            val (listens, photos) = withContext(hands) { Store.load("listening.json").list.map(Listen::read) to Store.load("artist-photos.json").map.entries.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.takeLast(500).toMap(LinkedHashMap()) }
             heard = listens
             faces = photos
             Releases.open()
@@ -220,7 +233,8 @@ object Yield {
             Updates.open()
             if (!home.isToday || home.sections.isEmpty()) buildHome()
             if (set.showLocal) findLocals()
-            while (true) { delay(60_000); if (home.day != Store.today && set.taste.newPicks == "daily") buildHome(); Releases.watch(); Updates.watch() }
+            cleanPictures()
+            if (inFront) startWatch()
         }
     }
 
@@ -362,6 +376,14 @@ object Yield {
 
     fun reorder(id: String, tracks: List<Track>) = put(id) { it.copy(tracks = tracks) }
 
+    private val dropped = HashSet<String>()
+    /** Deletes `"list-*"` cover files in `pictures/` no longer kept by any playlist, open editor, or pending undo. */
+    private fun cleanPictures() {
+        if (!::context.isInitialized) return
+        val keep = (playlists.mapNotNull { it.coverPath } + editor?.pictures.orEmpty() + dropped).mapTo(HashSet()) { java.io.File(it).name }
+        work({ java.io.File(Store.data, "pictures").listFiles()?.forEach { f -> if (f.name.startsWith("list-") && f.name !in keep) f.delete() } }) {}
+    }
+
     fun deletePlaylist(id: String) {
         val at = playlists.indexOfFirst { it.id == id }
         if (at < 0) return
@@ -369,7 +391,14 @@ object Yield {
         playlists = playlists.filter { it.id != id }
         savePlaylists()
         for (s in stacks.values) s.removeAll { it.view == View.Mine(id) }
-        offer(tf("Deleted “{0}”. Undo?", gone.name)) { playlists = playlists.toMutableList().apply { add(at.coerceAtMost(size), gone) }; savePlaylists() }
+        val cover = gone.coverPath?.takeIf { java.io.File(it).name.startsWith("list-") }
+        if (cover != null) dropped += cover
+        offer(tf("Deleted “{0}”. Undo?", gone.name)) {
+            if (cover != null) dropped -= cover
+            playlists = playlists.toMutableList().apply { add(at.coerceAtMost(size), gone) }
+            savePlaylists()
+        }
+        if (cover != null) later(8000) { if (dropped.remove(cover)) cleanPictures() }
     }
 
     /** The sheet a playlist is made or changed in. */
@@ -387,7 +416,10 @@ object Yield {
         /** What to remember: null is the first song's picture, whichever song that is. */
         val chosen: String? get() = if (first != null && pictures.getOrNull(at) == first) null else url(at, "").trimEnd('|')
     }
-    var editor by mutableStateOf<Editor?>(null)
+    private var editorState by mutableStateOf<Editor?>(null)
+    var editor: Editor?
+        get() = editorState
+        set(v) { val was = editorState; editorState = v; if (was != null && v == null) cleanPictures() }
 
     fun edit(id: String?, songs: List<Track> = emptyList(), name: String? = null) {
         val p = playlists.firstOrNull { it.id == id }
@@ -396,12 +428,12 @@ object Yield {
     }
 
     fun keep(e: Editor) {
-        editor = null
         val name = e.name.trim().ifEmpty { t("New Playlist") }
-        if (e.id != null) return put(e.id) { p -> p.copy(name = name, description = e.about.trim(), coverPath = e.chosen, coverUrl = null) }
+        if (e.id != null) { put(e.id) { p -> p.copy(name = name, description = e.about.trim(), coverPath = e.chosen, coverUrl = null) }; editor = null; return }
         val p = UserPlaylist("%016x".format(Random.nextLong()), name, e.about.trim(), coverPath = e.chosen, tracks = e.songs.map(::own), created = Store.now())
         playlists = listOf(p) + playlists
         savePlaylists()
+        editor = null
         if (e.songs.isEmpty()) go(View.Mine(p.id), tab = Tab.Library) else done(tf("Added to “{0}”", p.name))
     }
 
@@ -664,6 +696,11 @@ object Yield {
         if (t == Tab.Explore) loadExplore()
     }
 
+    internal fun trimStack(stack: MutableList<Open>) {
+        while (stack.size > 16) stack.removeAt(0)
+        for (i in 0 until (stack.size - 4).coerceAtLeast(0)) stack[i].takeIf { !it.loading && it.page != null }?.let { it.page = null; it.asked.clear() }
+    }
+
     fun go(v: View, image: String? = null, name: String = "", from: String? = null, tab: Tab = this.tab) {
         player = false
         menu = null
@@ -674,12 +711,13 @@ object Yield {
         o.image = image; o.name = name; o.from = from
         load(o)
         stack += o
-        if (stack.size > 40) stack.removeAt(0)
+        trimStack(stack)
     }
     fun back(): Boolean {
         val s = stacks[tab]!!
         if (s.isEmpty()) return if (tab != Tab.Home) { tab = Tab.Home; true } else false
         s.removeAt(s.size - 1)
+        s.lastOrNull()?.let { if (it.page == null && !it.loading) load(it) }
         return true
     }
 
@@ -792,26 +830,39 @@ object Yield {
         if (t.albumId != null) go(View.Album(t.albumId), Links.cover(t), t.album) else if (t.album.isNotEmpty() && t.album != "YouTube") go(View.Named(t.album, t.artist), Links.cover(t), t.album)
     }
 
+    private fun askOnce(set: LinkedHashSet<String>, key: String, max: Int = 500): Boolean {
+        if (set.remove(key)) { set.add(key); return false }
+        if (set.size >= max) set.iterator().let { it.next(); it.remove() }
+        set.add(key)
+        return true
+    }
+
     /** The artist's photo, if it's known by now; asked for once. */
     fun face(artist: String): String? {
         val name = artist.trim().lowercase()
         faces[name]?.let { return it }
         // (It takes a search: if there were many lately, it's for another time.)
-        if (name.isNotEmpty() && !cutOff && name !in facesAsked && Yt.mayLookAside() && facesAsked.add(name)) work({ Ytm.findArtist(artist)?.takeIf { squash(it.title) == squash(artist) }?.image }) { r -> // only the very artist: somebody else's face would be worse than none
-            r.getOrNull()?.let { faces = faces + (name to it); Store.save("artist-photos.json") { faces } }
+        if (name.isNotEmpty() && !cutOff && name !in facesAsked && Yt.mayLookAside() && askOnce(facesAsked, name)) work({ Ytm.findArtist(artist)?.takeIf { squash(it.title) == squash(artist) }?.image }) { r -> // only the very artist: somebody else's face would be worse than none
+            r.getOrNull()?.let {
+                val next = LinkedHashMap(faces)
+                next.remove(name); next[name] = it
+                while (next.size > 500) next.remove(next.keys.first())
+                faces = next
+                Store.save("artist-photos.json") { next }
+            }
         }
         return null
     }
 
     /** Covers of songs that came without one. */
-    private val coversAsked = HashSet<String>()
+    private val coversAsked = LinkedHashSet<String>()
     var coversFound by mutableIntStateOf(0)
         private set
     fun coverOf(t: Track): String? {
         Links.cover(t)?.let { return it }
         coversFound
         val id = t.spotifyId ?: return null
-        if (!cutOff && coversAsked.add(id)) work({ Links.findCover(id) }) { r -> if (r.getOrNull() != null) coversFound++ }
+        if (!cutOff && askOnce(coversAsked, id)) work({ Links.findCover(id) }) { r -> if (r.getOrNull() != null) coversFound++ }
         return null
     }
 
@@ -1088,6 +1139,7 @@ object Yield {
         tab = Tab.Library
         player = false
         stacks[Tab.Library]!! += o
+        trimStack(stacks[Tab.Library]!!)
         work({ Links.open(link) { a, b -> scope.launch { o.progress = a to b; progress(n, null, a.toFloat() / b.coerceAtLeast(1)) } } }) { r ->
             drop(n)
             o.loading = false
@@ -1161,7 +1213,9 @@ object Yield {
 
     // ---------------------------------------------------------------- colors
 
-    private val moods = HashMap<String, Mood?>()
+    private val moods = object : LinkedHashMap<String, Mood?>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Mood?>) = size > 40
+    }
     var mood by mutableStateOf<Mood?>(null)
         private set
     /** Which cover the colors are from. */
@@ -1179,7 +1233,6 @@ object Yield {
         moods[u]?.let { mood = it; moodOf = u; return }
         work({ Covers.bytes(u)?.let { Covers.decode(it, 64) }?.let(::mood) }) { r ->
             val m = r.getOrNull() ?: return@work
-            if (moods.size > 40) moods.clear()
             moods[u] = m
             if (moodAsked == u) { mood = m; moodOf = u }
         }

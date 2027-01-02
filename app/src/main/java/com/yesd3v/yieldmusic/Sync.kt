@@ -386,13 +386,14 @@ object Sync {
         val l = link
         if (peers.isEmpty()) { l?.stop(); link = null; runCatching { lock?.release() }; lock = null }
         else if (l != null) l.setPeers(peers)
+        else if (behind && !Play.playing) { link = Wire({ Nearby.Around.attached(id) }, peers) { e -> Yield.later(0) { event(e) } }.apply { quiet(true) } }
         else { listen(); link = Wire({ Nearby.Around.attached(id) }, peers) { e -> Yield.later(0) { event(e) } } }
     }
     /** (Without it some phones don't pass on calls that go to everybody.) */
     private fun listen() { if (lock == null) lock = runCatching { Yield.context.getSystemService(android.net.wifi.WifiManager::class.java)?.createMulticastLock("yield sync")?.apply { setReferenceCounted(false); acquire() } }.getOrNull() }
     /** The app is in front, or the network is another one. */
-    fun lookAgain() { link?.nudge() }
-    fun front(now: Boolean) { behind = !now; if (now) driving?.takeIf { it !in up }?.let(::waitFor); if (link == null) return; if (now) { listen(); lookAgain() } else if (!Play.playing) { runCatching { lock?.release() }; lock = null } }
+    fun lookAgain() { if (!behind || Play.playing) link?.nudge() }
+    fun front(now: Boolean) { behind = !now; if (now) driving?.takeIf { it !in up }?.let(::waitFor); if (link == null) return; if (now) { listen(); link?.quiet(false); lookAgain() } else if (!Play.playing) { runCatching { lock?.release() }; lock = null; link?.quiet(true) } }
 
     /** The page is closed: nobody is looked for any more. */
     fun rest() { talks.forEach { it.stop() }; talks = emptyList(); number++; near = emptyList(); step = Step.Rest }
@@ -554,7 +555,10 @@ object Sync {
     }
     private var telling: Job? = null
     /** Something about what's on here is different. */
-    fun shown() { if (on && telling?.isActive != true && ups.isNotEmpty()) telling = Yield.later(120) { tellNow(false) } }
+    fun shown() {
+        if (behind && link != null) { if (Play.playing) { listen(); link?.quiet(false) } else { runCatching { lock?.release() }; lock = null; link?.quiet(true) } }
+        if (on && telling?.isActive != true && ups.isNotEmpty()) telling = Yield.later(120) { tellNow(false) }
+    }
     private fun tellNow(again: Boolean) {
         val who = devices.filter { it.remote.on && ups[it.called]?.greeted == true }
         if (who.isEmpty()) return
