@@ -128,13 +128,15 @@ object Pulse {
     /** Runs while somebody watches and something moves. */
     @Composable
     fun Watch() {
+        val awake by rememberResumed()
         val on = Stage.playing || Stage.busy
-        val need = on && !Stage.far
+        val need = awake && on && !Stage.far
         DisposableEffect(need) {
             if (need) Heard.demand(+1)
             onDispose { if (need) Heard.demand(-1) }
         }
-        LaunchedEffect(on) {
+        LaunchedEffect(on, awake) {
+            if (!awake) return@LaunchedEffect
             watchers++
             try {
                 var go = true

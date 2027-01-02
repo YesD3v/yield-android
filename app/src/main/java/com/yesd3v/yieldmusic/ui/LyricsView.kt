@@ -241,6 +241,7 @@ fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
     val notes = LyricsNow.translated
     val look = Yield.set.lyrics
     val colors = LocalColors.current
+    val awake by rememberResumed()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val side = 26.dp
         val (w, view) = with(density) { (maxWidth - side * 2).toPx() to maxHeight.toPx() }
@@ -260,8 +261,9 @@ fun LyricsView(low: Dp, touch: () -> Unit, bars: (Boolean) -> Unit) {
         }
         // Every frame: which line it is, and how far each is on its way.
         // While the progress bar is dragged, they go along with it.
-        LaunchedEffect(f) {
-            var asleep = false
+        LaunchedEffect(f, awake) {
+            if (!awake || !f.laid.synced) return@LaunchedEffect
+            var asleep = true
             snapshotFlow { LyricsWake(Stage.playing, Sheet.scrub != null, Stage.jumps, LyricsNow.shift, f.held) }.collectLatest {
                 var first = true
                 do {

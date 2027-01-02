@@ -129,8 +129,9 @@ fun Backdrop(modifier: Modifier = Modifier, player: Boolean = false) {
     // With motion it's a little larger, and wanders.
     var time by remember { mutableFloatStateOf(0f) }
     val moving = set.backdropMotion && !half && set.backdropMode != "color"
-    LaunchedEffect(moving, player) {
-        if (!moving) return@LaunchedEffect
+    val awake by rememberResumed()
+    LaunchedEffect(moving, player, awake) {
+        if (!moving || !awake) return@LaunchedEffect
         snapshotFlow { player || (Sheet.v.value < 1f && !Yield.full) }.collectLatest { on ->
             if (on) while (true) withFrameNanos { time = (it / 1_000_000 % 10_000_000) / 1000f }
         }

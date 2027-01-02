@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +81,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yesd3v.yieldmusic.R
 import com.yesd3v.yieldmusic.Yield
 import com.yesd3v.yieldmusic.data.Ai
@@ -108,6 +113,22 @@ val Ease: Easing = Easing { t -> val u = 1 - t; 1 - u * u * u * u }
 val Soft: Easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 fun <T> glide(ms: Int = 260) = tween<T>(ms, easing = Ease)
 fun <T> springy(stiff: Float = 420f, damp: Float = 0.82f) = spring<T>(damp, stiff)
+
+/** Whether the UI is in the foreground and interactive; hidden tickers stop while this is false. */
+@Composable
+internal fun rememberResumed(): State<Boolean> {
+    val owner = LocalLifecycleOwner.current
+    val resumed = remember(owner) { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            resumed.value = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        owner.lifecycle.addObserver(observer)
+        resumed.value = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    return resumed
+}
 
 // ---------------------------------------------------------------- words
 
