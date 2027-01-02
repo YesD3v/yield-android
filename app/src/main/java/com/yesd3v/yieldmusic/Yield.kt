@@ -1013,7 +1013,7 @@ object Yield {
         if (Links.parse(want) != null) { searchBusy = false; return }
         // (Back at what's here or on its way. It's asked for again when a part of it wasn't answered.)
         if (want == whole && !(now && searchLimited != null)) { searchBusy = answered != want; return }
-        if (now && searchLimited != null) Asked.knock()
+        if (now && searchLimited != null) Asked.knock(Searches.AGAIN)
         searchBusy = true
         searchDown = false
         searchLimited = null

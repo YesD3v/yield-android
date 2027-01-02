@@ -167,7 +167,12 @@ object Play : Engine.Listener {
         return which.map { i -> (seen[list[i].key]?.let { it / span } ?: 1.0) + Random.nextDouble() * 0.6 to i }.sortedByDescending { it.first }.map { it.second }
     }
 
+    /** The song that starts came on by itself (the next one, or the same once more): nobody tapped on it. */
+    private var byItself = false
+    private var came = false
     fun start(t: Track, from: Double, paused: Boolean) {
+        came = byItself
+        byItself = false
         record()
         wake()
         Engine.play(t, from, paused)
@@ -347,7 +352,7 @@ object Play : Engine.Listener {
 
     fun skip(byHand: Boolean) {
         if (sleepAfter && !byHand) { sleepAfter = false; stopHere(); return }
-        if (queued.isNotEmpty()) return start(queued.removeAt(0), 0.0, false)
+        if (queued.isNotEmpty()) { byItself = true; return start(queued.removeAt(0), 0.0, false) }
         if (order.isEmpty()) return
         if (at + 1 < order.size) at++
         else if (repeat == Repeat.All) at = 0
@@ -356,6 +361,7 @@ object Play : Engine.Listener {
         else return stopHere()
         val s = list[order[at]]
         if (staysSilent(s)) return stopHere() // (only the one that just played was left)
+        byItself = true
         start(s, 0.0, false)
     }
 
@@ -442,6 +448,7 @@ object Play : Engine.Listener {
         if (sleepAfter) { sleepAfter = false; pause() }
         if (queued.firstOrNull()?.key == t.key) queued.removeAt(0) else if (at + 1 < order.size) at++ else at = 0
         Engine.tidy()
+        came = true
         took(t, 0.0)
     }
 
@@ -473,12 +480,39 @@ object Play : Engine.Listener {
             Yield.later(WAITS[tries++]) { Yield.drop(n); if (current === s && !playing && Engine.player.playWhenReady) start(s, at, false) }
             return
         }
+        if (e is Trouble.NoSearch) return noSearch(s)
         // It broke off in the middle: fetched again and continued from there, once.
         if (!again && at > 1) { again = true; return start(s, at, false) }
         failures++
         if (failures >= 5) { failures = 0; busy = false; return Yield.fail(t("5 songs in a row couldn't be fetched, so playback stopped"), e) }
         Yield.fail(tf("Couldn't fetch “{0}”", s.title), e)
         Yield.later(800) { if (current === s) skip(false) }
+    }
+
+    /** Only searches are turned away: songs that were looked up before still play. A list goes on with those by itself, and a song that was tapped is tried again later. */
+    private fun noSearch(s: Track) {
+        if (came) nextKnown()?.let {
+            val now = System.nanoTime()
+            if (toldKnown == 0L || now - toldKnown > 600_000_000_000) { toldKnown = now; Yield.tell(t("YouTube takes no searches right now, so it goes on with songs Yield knows already")) }
+            byItself = true
+            return start(it, 0.0, false)
+        }
+        val rest = Asked.rests
+        val minutes = ((rest + 59_999) / 60_000).coerceAtLeast(1).toInt()
+        val words = if (minutes == 1) t("YouTube is turning this connection away. Trying again in a minute") else tf("YouTube is turning this connection away. Trying again in {0} minutes", minutes)
+        busy = false
+        if (queued.any(::stillPlays) || order.any { stillPlays(list[it]) }) Yield.offer(words) { nextKnown()?.let { byItself = true; start(it, 0.0, false) } } else Yield.tell(words)
+        Yield.later(rest + 1000) { if (current === s && !playing && Engine.player.playWhenReady) { byItself = true; start(s, 0.0, false) } }
+    }
+    private var toldKnown = 0L
+    private fun stillPlays(t: Track) = Yield.isHere(t) || !Yt.turnedAway && Yt.known(t) != null
+    /** The next song that needs no search; the list goes on from there. */
+    private fun nextKnown(): Track? {
+        val q = queued.indexOfFirst(::stillPlays)
+        if (q >= 0) return queued.removeAt(q)
+        val o = ((at + 1 until order.size) + if (repeat == Repeat.All) 0..at.coerceAtMost(order.size - 1) else IntRange.EMPTY).firstOrNull { stillPlays(list[order[it]]) } ?: return null
+        at = o
+        return list[order[o]]
     }
 
     private val WAITS = longArrayOf(4000, 9000, 20_000)

@@ -48,10 +48,19 @@ class PaceTest {
         assertTrue(!q.may(60_000) && q.may(62_000))
         q.said(true, 62_000)
         assertTrue("longer every time", !q.may(200_000))
-        // Somebody taps: one goes out, but not one with every tap.
-        q.knock(65_000); assertTrue(!q.may(65_000))
-        q.knock(80_000); assertTrue(q.may(80_000))
-        q.said(false, 81_000); assertTrue(q.may(82_000))
+        assertEquals(42_000, q.rests(200_000))
+        q.said(true, 243_000)
+        // Somebody taps on one song after the other for six minutes: only one search goes out.
+        assertEquals(listOf(364_000L), (244_000L..600_000L step 4000).filter { n -> q.knock(Searches.TAP, n); q.may(n).also { if (it) q.said(true, n) } })
+        // "Try again" is a wish of its own.
+        q.knock(Searches.AGAIN, 400_000); assertTrue(!q.may(400_000))
+        q.knock(Searches.AGAIN, 430_000); assertTrue(q.may(430_000))
+        q.said(false, 431_000); assertTrue(q.may(432_000) && q.rests(432_000) == 0L)
+    }
+
+    @Test fun theWebsitesVersionIsTodays() {
+        val day = java.time.LocalDate.of(2027, 1, 2)
+        assertEquals("1.20270102.01.00", Ytm.version("WEB_REMIX", day)); assertEquals("2.20270102.00.00", Ytm.version("WEB", day))
     }
 
     /** A bit of everything: the best match stands on a card of its own, and what isn't an artist, an album or a playlist stays out. */

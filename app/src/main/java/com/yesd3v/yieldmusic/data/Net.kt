@@ -21,15 +21,17 @@ sealed class Trouble(said: String) : IOException(said) {
     class Status(val code: Int) : Trouble("HTTP $code")
     /** YouTube turned every visitor away: it's refusing us for now, not this one song. */
     class Refused : Trouble("YouTube refused every visitor")
+    /** Only searches are turned away: this song would have to be looked up first. Others still play. */
+    class NoSearch : Trouble("YouTube refused the search for it")
     class NoRoom : Trouble("the phone is full")
     class Other(val why: String) : Trouble(why)
 
     /** YouTube has had enough of this connection for now. (Otherwise: nobody answered.) */
-    val limited get() = this is Refused || this is Status && (code == 403 || code == 429)
+    val limited get() = this is Refused || this is NoSearch || this is Status && (code == 403 || code == 429)
 
     /** The reason in a few plain words, when there's one worth saying. */
     val plain: String? get() = when (this) {
-        is Refused -> "YouTube is refusing right now, try again in a minute"
+        is Refused, is NoSearch -> "YouTube is refusing right now, try again in a minute"
         is Status -> when (code) {
             429 -> "too many requests, try again in a minute"
             404, 410 -> "it isn't there any more"

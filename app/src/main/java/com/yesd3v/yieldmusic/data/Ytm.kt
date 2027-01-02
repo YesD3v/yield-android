@@ -14,7 +14,7 @@ object Ytm {
     private const val FEATURED = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ="
     private const val COMMUNITY = "EgeKAQQoAEABagoQCRAFEAoQAxAE"
 
-    fun post(endpoint: String, body: Map<String, Any?>): Json = web("music.youtube.com", endpoint, "WEB_REMIX", "1.20250101.01.00", body)
+    fun post(endpoint: String, body: Map<String, Any?>): Json = web("music.youtube.com", endpoint, "WEB_REMIX", body)
 
     /**
      * Who YouTube's websites take this app for: a number out of their first answer, which a browser sends back with every question after that. Without it every question looks
@@ -39,10 +39,10 @@ object Ytm {
         return ask().also { if (it.isNotEmpty()) synchronized(had) { had[words] = now to it } }
     }
 
-    /** Asks one of YouTube's websites something, as a browser does. */
-    fun web(host: String, endpoint: String, client: String, version: String, body: Map<String, Any?>): Json {
+    /** Asks one of YouTube's websites something, as a browser does: in the website's version of today. Which country that's from isn't said: YouTube goes by the connection, and "US" for everybody was wrong for most. */
+    fun web(host: String, endpoint: String, client: String, body: Map<String, Any?>): Json {
         val me = guest()
-        val who = obj("clientName" to client, "clientVersion" to version, "hl" to "en", "gl" to "US") + if (me != null) mapOf("visitorData" to me) else emptyMap()
+        val who = obj("clientName" to client, "clientVersion" to version(client, java.time.LocalDate.now(java.time.ZoneOffset.UTC)), "hl" to "en") + if (me != null) mapOf("visitorData" to me) else emptyMap()
         try {
             val answer = Net.post("https://$host/youtubei/v1/$endpoint?prettyPrint=false", body + ("context" to obj("client" to who)), "Origin" to "https://$host")
             if (me == null) answer.at("/responseContext/visitorData").str?.ifEmpty { null }?.let(::guest)
@@ -53,6 +53,8 @@ object Ytm {
             throw e
         }
     }
+
+    fun version(client: String, day: java.time.LocalDate) = day.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE).let { if (client == "WEB") "2.$it.00.00" else "1.$it.01.00" }
 
     private fun browseRaw(id: String, params: String? = null) =
         post("browse", if (params.isNullOrEmpty()) obj("browseId" to id) else obj("browseId" to id, "params" to Net.unescape(params)))

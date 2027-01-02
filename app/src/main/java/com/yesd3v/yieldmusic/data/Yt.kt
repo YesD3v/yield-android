@@ -199,8 +199,16 @@ class Searches {
         // (Several that were on their way together are one answer.)
         else if (isOpen(now)) until = now + RESTS[times++.coerceAtMost(RESTS.size - 1)] * 1000L
     }
-    @Synchronized fun knock(now: Long) { if (last?.let { now - it >= 12_000 } != false) until = 0 }
-    private companion object { val RESTS = intArrayOf(60, 180, 600, 1200, 1800) }
+    /** Somebody wants one now: it may go out if the last one is `apart` ago. */
+    @Synchronized fun knock(apart: Long, now: Long) { if (last?.let { now - it >= apart } != false) until = 0 }
+    /** How long none goes out yet, in milliseconds. */
+    @Synchronized fun rests(now: Long) = (until - now).coerceAtLeast(0)
+    companion object {
+        private val RESTS = intArrayOf(60, 180, 600, 1200, 1800)
+        /** Searches are blocked for the whole connection, and asking again can make that last longer. So a tap on a song lets one through only after this long, and "Try again" after a minute. */
+        const val TAP = 300_000L
+        const val AGAIN = 60_000L
+    }
 }
 
 /** Only for this phone, and its log: when YouTube refuses, that says what it was too much of. */
@@ -209,10 +217,12 @@ object Asked {
     private val searches = Searches()
     fun maySearch() = searches.may(now())
     fun searched(refused: Boolean) = searches.said(refused, now())
-    /** Somebody wants it now: one search may go out again. */
-    fun knock() = searches.knock(now())
+    /** Somebody wants it now: one search may go out again, if the last one is long enough ago. */
+    fun knock(apart: Long) = searches.knock(apart, now())
+    /** How long no search goes out, because YouTube refused one. */
+    val rests get() = searches.rests(now())
     /** Whether there's room for a search nobody waits for. */
-    val room get() = searches.isOpen(now()) && count.of("search", now()) < 60
+    val room get() = searches.isOpen(now()) && count.of("search", now()) < 40
     private var said = 0L
     private fun now() = System.nanoTime() / 1_000_000
     fun add(kind: String) = count.add(kind, now())
@@ -340,6 +350,8 @@ object Yt {
     @Volatile private var rest = 0L
     @Volatile private var rests = 0
     private val resting get() = rest != 0L && System.nanoTime() < rest
+    /** Whether songs are turned away too, not only searches. */
+    val turnedAway get() = resting
     private fun refused(): Nothing {
         if (!resting) {
             val s = RESTS[rests.coerceAtMost(RESTS.size - 1)]
@@ -351,7 +363,7 @@ object Yt {
     }
     /** Somebody tapped a song: that's worth a question, though not with every tap. */
     @Volatile private var asked = 0L
-    fun knock() { Asked.knock(); if (resting && System.nanoTime() - asked > 12_000_000_000) rest = 0L }
+    fun knock() { Asked.knock(Searches.TAP); if (resting && System.nanoTime() - asked > 12_000_000_000) rest = 0L }
 
     private fun lookUp(id: String): List<Stream> {
         if (resting) throw Trouble.Refused()
@@ -603,7 +615,8 @@ object Yt {
         val title = cleanTitle(t.title)
         // A result without the song's title is another song, and one by none of its artists is a different song with the same name: playing
         // nothing beats playing those.
-        return candidates(t, title).filter { it.first.isSong(t, title) }.maxByOrNull { it.second }?.first?.id ?: other("couldn't find \"${t.artist} - $title\" on YouTube")
+        val all = try { candidates(t, title) } catch (e: Trouble.Status) { if (e.limited) throw Trouble.NoSearch(); throw e }
+        return all.filter { it.first.isSong(t, title) }.maxByOrNull { it.second }?.first?.id ?: other("couldn't find \"${t.artist} - $title\" on YouTube")
     }
 
     /** Everything a search finds for a song, the likeliest first. */
@@ -645,7 +658,7 @@ object Yt {
 
     /** YouTube's own search (not YouTube Music's). */
     fun searchVideos(query: String): List<Candidate> {
-        val v = Ytm.web("www.youtube.com", "search", "WEB", "2.20250101.00.00", obj("query" to query, "params" to "EgIQAQ=="))
+        val v = Ytm.web("www.youtube.com", "search", "WEB", obj("query" to query, "params" to "EgIQAQ=="))
         return v.findAll("videoRenderer").mapNotNull { r ->
             val id = r["videoId"].str ?: return@mapNotNull null
             Candidate(id, Ytm.text(r["title"]), Ytm.text(r["ownerText"]), Ytm.duration(Ytm.text(r["lengthText"])) ?: 0.0, null, false, "https://i.ytimg.com/vi/$id/mqdefault.jpg")
