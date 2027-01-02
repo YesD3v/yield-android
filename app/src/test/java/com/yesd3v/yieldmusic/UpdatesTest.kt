@@ -50,4 +50,16 @@ class UpdatesTest {
         assertNull(with { this["draft"] = true })
         assertNull(with { this["prerelease"] = true })
     }
+
+    @Test fun actionsAreScopedToApplicationId() {
+        assertEquals("${BuildConfig.APPLICATION_ID}.UPDATE", UpdateReceiver.SAID)
+        assertEquals("${BuildConfig.APPLICATION_ID}.LIBRARY", HandOver.ACTION)
+    }
+
+    @Test fun autoUpdateIsGatedToOfficialRelease() {
+        assertTrue(Updates.shouldAuto("com.yesd3v.yield", "release", false))
+        assertFalse(Updates.shouldAuto("com.yesd3v.yield.dev", "release", false))
+        assertFalse(Updates.shouldAuto("com.yesd3v.yield", "dev", false))
+        assertFalse(Updates.shouldAuto("com.yesd3v.yield", "release", true))
+    }
 }

@@ -31,7 +31,7 @@ import java.time.Instant
 /** A library that another app hands over: what's in it is shown first, and nothing is touched before it's confirmed. What's here already stays as it is. */
 @Stable
 object HandOver {
-    const val ACTION = "com.yesd3v.yield.LIBRARY"
+    val ACTION = "${BuildConfig.APPLICATION_ID}.LIBRARY"
     private const val MOST = 64 shl 20
     private const val OF_A_RADIO = 50
 
