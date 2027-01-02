@@ -3,7 +3,11 @@
 
 package com.yesd3v.yieldmusic.data
 
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** Which type of music an artist makes. Everything Yield picks for you goes by it; what you open or search for yourself isn't touched. */
 object Styles {
@@ -39,6 +43,9 @@ object Styles {
     /** The type of music a genre's name belongs to; null if it isn't one (a mood, say). */
     fun match(genre: String): String? = genre.lowercase().let { g -> WORDS.firstOrNull { w -> w.second.any { it in g } }?.first }
 
+    private const val NEGATIVE_TTL_MS = 6 * 3600_000L
+    private val pool = ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r -> Thread(r, "styles").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+
     /** Artist to (type, when it was asked); the type is empty when Apple doesn't know the artist. */
     private val known: ConcurrentHashMap<String, Pair<String, String>> by lazy {
         ConcurrentHashMap<String, Pair<String, String>>().apply { Store.load("artist-styles.json").map.forEach { (k, v) -> Json(v).let { put(k, (it["Style"].str ?: "") to (it["AtUtc"].str ?: "")) } } }
@@ -46,16 +53,19 @@ object Styles {
     @Volatile private var restUntil = 0L
 
     private fun first(artist: String) = artist.substringBefore(',').trim()
+    internal fun fresh(entry: Pair<String, String>, now: Long = System.currentTimeMillis()) =
+        entry.first.isNotEmpty() || now - runCatching { Instant.parse(entry.second).toEpochMilli() }.getOrDefault(0L) < NEGATIVE_TTL_MS
 
     /** What's remembered of the (first) artist, without asking anyone. */
-    fun of(artist: String): String? = known[first(artist).lowercase()]?.first?.takeIf { it in all }
+    fun of(artist: String): String? = synchronized(known) { known[first(artist).lowercase()]?.first?.takeIf { it in all } }
 
     /** Neither YouTube nor Spotify says it on its public pages, so Apple Music's public search is asked, once per artist. */
     fun lookUp(artist: String): String? {
         val name = first(artist)
         val key = name.lowercase()
         if (key.isEmpty() || key == "various artists" || key == "unknown artist") return null
-        if (known.containsKey(key) || restUntil > System.currentTimeMillis()) return of(name)
+        val had = synchronized(known) { known[key] }
+        if (had != null && fresh(had) || restUntil > System.currentTimeMillis()) return had?.first?.takeIf { it in all }
         val v = try {
             Net.json("https://itunes.apple.com/search?media=music&entity=musicArtist&country=us&limit=5&term=${Net.escape(name)}")
         } catch (e: Trouble) {
@@ -67,21 +77,25 @@ object Styles {
         val hit = found.firstOrNull { squash(it["artistName"].str ?: "") == squash(name) } ?: found.firstOrNull()
         val genre = hit?.get("primaryGenreName")?.str
         val style = hit?.get("primaryGenreId")?.long?.let { byNumber("$it") } ?: genre?.let { match(it) ?: "World" }
-        if (known.size >= 3000) known.entries.sortedBy { it.value.second }.take(200).forEach { known.remove(it.key) }
-        known[key] = (style ?: "") to Store.now()
+        synchronized(known) {
+            if (known.size >= 3000) known.entries.sortedBy { it.value.second }.take(200).forEach { known.remove(it.key) }
+            known[key] = (style ?: "") to Store.now()
+        }
         return style
     }
 
     /** Looks up the ones that aren't known yet, unhurried. */
     fun learn(artists: List<String>, most: Int) {
-        val wanted = artists.filter { !known.containsKey(first(it).lowercase()) }.take(most)
+        val now = System.currentTimeMillis()
+        val wanted = synchronized(known) { artists.filter { val e = known[first(it).lowercase()]; e == null || !fresh(e, now) }.take(most) }
         if (wanted.isEmpty()) return
         for (pair in wanted.chunked(2)) {
-            pair.map { a -> Thread { lookUp(a) }.apply { start() } }.forEach { it.join() }
+            pair.map { a -> pool.submit { lookUp(a) } }.forEach { runCatching { it.get() } }
             if (Net.offline || restUntil > System.currentTimeMillis()) break
             Thread.sleep(160)
         }
-        Store.save("artist-styles.json") { known.mapValues { obj("Style" to it.value.first, "AtUtc" to it.value.second) } }
+        val snapshot = synchronized(known) { known.toMap() }
+        Store.save("artist-styles.json") { snapshot.mapValues { obj("Style" to it.value.first, "AtUtc" to it.value.second) } }
     }
 }
 

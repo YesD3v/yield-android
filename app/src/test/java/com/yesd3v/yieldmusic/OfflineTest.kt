@@ -3,6 +3,7 @@
 
 package com.yesd3v.yieldmusic
 
+import com.yesd3v.yieldmusic.data.Cache
 import com.yesd3v.yieldmusic.data.Json
 import com.yesd3v.yieldmusic.data.Offline
 import com.yesd3v.yieldmusic.data.Store
@@ -72,5 +73,69 @@ class OfflineTest {
         // It's remembered like that.
         Store.settle()
         assertEquals(setOf(now[0].key), Store.load("downloads.json").map.keys)
+    }
+
+    @Test fun cacheTrimAndClearPruneNamesAndStaleParts() {
+        val songsDir = File(Store.local, "songs").apply { mkdirs() }
+        try {
+            Cache.limit = 10_000L
+            File(songsDir, "aaaaaaaaaaa.webm").apply { writeBytes(webm); setLastModified(1_000_000L) }
+            File(songsDir, "bbbbbbbbbbb.webm").apply { writeBytes(webm); setLastModified(2_000_000L) }
+            val stalePart = File(songsDir, "stale.webm.part").apply { writeBytes(byteArrayOf(1, 2)); setLastModified(System.currentTimeMillis() - 120_000L) }
+            val freshPart = File(songsDir, "fresh.webm.part").apply { writeBytes(byteArrayOf(1, 2)); setLastModified(System.currentTimeMillis()) }
+            Cache.remember("aaaaaaaaaaa", song("Flashing Lights", "aaaaaaaaaaa"))
+            Cache.remember("bbbbbbbbbbb", song("Stronger", "bbbbbbbbbbb"))
+            assertEquals(listOf("Stronger", "Flashing Lights"), Cache.songs().map { it.title })
+
+            Cache.limit = webm.size.toLong()
+            assertFalse(File(songsDir, "aaaaaaaaaaa.webm").exists())
+            assertTrue(File(songsDir, "bbbbbbbbbbb.webm").exists())
+            assertFalse(stalePart.exists())
+            assertTrue(freshPart.exists())
+            assertEquals(listOf("Stronger"), Cache.songs().map { it.title })
+            Store.settle()
+            assertEquals(setOf("bbbbbbbbbbb"), Store.load("cached-songs.json").map.keys)
+
+            Cache.clear()
+            assertTrue(songsDir.listFiles()?.isEmpty() ?: true)
+            assertTrue(Cache.songs().isEmpty())
+            Store.settle()
+            assertTrue(Store.load("cached-songs.json").map.isEmpty())
+        } finally {
+            Cache.clear()
+            Cache.limit = 0L
+        }
+    }
+
+    @Test fun cacheTrimPrunesSavedNamesWhenUnloaded() {
+        val songsDir = File(Store.local, "songs").apply { mkdirs() }
+        try {
+            Cache.limit = 10_000L
+            File(songsDir, "aaaaaaaaaaa.webm").apply { writeBytes(webm); setLastModified(1_000_000L) }
+            File(songsDir, "bbbbbbbbbbb.webm").apply { writeBytes(webm); setLastModified(2_000_000L) }
+            Cache.remember("aaaaaaaaaaa", song("Flashing Lights", "aaaaaaaaaaa"))
+            Cache.remember("bbbbbbbbbbb", song("Stronger", "bbbbbbbbbbb"))
+            Store.settle()
+            // Simulate cold start before Cache.names is lazily loaded.
+            Cache::class.java.getDeclaredField("_names").apply { isAccessible = true }.set(Cache, null)
+            Cache.limit = webm.size.toLong()
+            Store.settle()
+            assertEquals(setOf("bbbbbbbbbbb"), Store.load("cached-songs.json").map.keys)
+        } finally {
+            Cache.clear()
+            Cache.limit = 0L
+        }
+    }
+
+    @Test fun cacheSizeExcludesPartFiles() {
+        val songsDir = File(Store.local, "songs").apply { mkdirs() }
+        try {
+            File(songsDir, "aaaaaaaaaaa.webm").writeBytes(webm)
+            File(songsDir, "aaaaaaaaaaa.webm.part").writeBytes(ByteArray(1234))
+            assertEquals(webm.size.toLong(), Cache.size())
+        } finally {
+            Cache.clear()
+            Cache.limit = 0L
+        }
     }
 }

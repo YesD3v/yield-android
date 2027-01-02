@@ -16,6 +16,8 @@ object Offline {
     private val dir get() = File(Store.data, "Offline")
 
     fun open() {
+        dir.listFiles()?.forEach { if (it.name.endsWith(".part")) it.delete() }
+        Cache.sweep()
         Store.load("downloads.json").map.forEach { (k, v) -> Json(v).let { list[k] = Kept(it["file"].str ?: "", Track.read(it["track"]), it["also"].bool ?: false) } }
         // Android's backup brings the list to a new phone, but not the songs: what isn't here isn't downloaded.
         val gone = list.filterValues { it.file.isEmpty() || !File(dir, it.file).isFile }
@@ -47,24 +49,28 @@ object Offline {
 
     private fun fetch(t: Track, stop: () -> Boolean, part: (Float) -> Unit) {
         val name: String
-        when (val s = Yt.audio(t)) {
-            is Source.Whole -> { name = File(s.path).name; File(s.path).copyTo(File(dir, "$name.part"), true) } // it's in the cache already: just a copy
-            is Source.Coming -> {
-                val b = s.song
-                while (!b.complete) {
-                    if (stop()) throw IOException("called off")
-                    b.failed?.let { throw it }
-                    part(b.available.toFloat() / b.length)
-                    Thread.sleep(100)
+        var partFile: File? = null
+        try {
+            when (val s = Yt.audio(t)) {
+                is Source.Whole -> { name = File(s.path).name; partFile = File(dir, "$name.part"); File(s.path).copyTo(partFile, true) } // it's in the cache already: just a copy
+                is Source.Coming -> {
+                    val b = s.song
+                    while (!b.complete) {
+                        if (stop()) throw IOException("called off")
+                        b.failed?.let { throw it }
+                        part(b.available.toFloat() / b.length)
+                        Thread.sleep(100)
+                    }
+                    name = "${b.id}.${b.extension}"
+                    val from = if (b.file.exists()) b.file else Cache.find(b.id)?.let(::File) ?: throw IOException("it was gone before it was kept")
+                    partFile = File(dir, "$name.part")
+                    from.copyTo(partFile, true)
                 }
-                name = "${b.id}.${b.extension}"
-                val from = if (b.file.exists()) b.file else Cache.find(b.id)?.let(::File) ?: throw IOException("it was gone before it was kept")
-                from.copyTo(File(dir, "$name.part"), true)
             }
-        }
-        if (!File(dir, "$name.part").renameTo(File(dir, name))) throw IOException("couldn't save it")
-        list[t.key] = Kept(name, t)
-        save()
+            if (!partFile.renameTo(File(dir, name))) throw IOException("couldn't save it")
+            list[t.key] = Kept(name, t)
+            save()
+        } finally { partFile?.delete() }
     }
 
     /** Left free on the phone, whatever comes along. */
@@ -131,18 +137,26 @@ object Cache {
     @Volatile var limit = 0L
         set(v) { field = v; trim(null) }
     /** Which song each of them is: the files themselves don't say. */
-    private val names by lazy { ConcurrentHashMap<String, Track>().apply { Store.load("cached-songs.json").map.forEach { (k, v) -> put(k, Track.read(Json(v))) } } }
+    @Volatile private var _names: ConcurrentHashMap<String, Track>? = null
+    private val names: ConcurrentHashMap<String, Track>
+        get() = _names ?: synchronized(this) { _names ?: ConcurrentHashMap<String, Track>().apply { Store.load("cached-songs.json").map.forEach { (k, v) -> put(k, Track.read(Json(v))) } }.also { _names = it } }
+    private fun saveNames() = Store.save("cached-songs.json") { names.mapValues { it.value.json() } }
 
     private fun file(video: String) = File(dir, "$video.webm").takeIf { it.exists() } ?: File(dir, "$video.m4a").takeIf { it.exists() }
     fun has(video: String) = file(video) != null
     fun find(video: String): String? = file(video)?.also { it.setLastModified(System.currentTimeMillis()) }?.path
-    fun size() = dir.listFiles()?.sumOf { it.length() } ?: 0L
+    fun size() = dir.listFiles()?.filter { !it.name.endsWith(".part") }?.sumOf { it.length() } ?: 0L
+
+    fun sweep() {
+        dir.listFiles()?.forEach { if (it.name.endsWith(".part")) it.delete() }
+        if (names.keys.removeIf { !has(it) }) saveNames()
+    }
 
     fun remember(video: String, t: Track) {
         if (names[video]?.key == t.key) return
         names[video] = t
-        if (names.size > 3000) names.keys.filter { !has(it) }.forEach { names.remove(it) }
-        Store.save("cached-songs.json") { names.mapValues { it.value.json() } }
+        if (names.size > 3000) names.keys.removeIf { it != video && !has(it) }
+        saveNames()
     }
 
     /** Every song that's kept whole, the one heard last first. */
@@ -153,20 +167,34 @@ object Cache {
         dir.mkdirs()
         val to = File(dir, "${s.id}.${s.extension}")
         if (to.exists()) return
-        runCatching { s.file.copyTo(File(to.path + ".part"), true).renameTo(to) }
+        val part = File(to.path + ".part")
+        try {
+            s.file.copyTo(part, true)
+            if (!part.renameTo(to)) { to.delete(); part.renameTo(to) }
+        } catch (_: Throwable) {
+        } finally { part.delete() }
         trim(s.id)
     }
 
     private fun trim(not: String?) {
-        val all = (dir.listFiles() ?: return).sortedBy { it.lastModified() }
+        val raw = dir.listFiles() ?: return
+        val now = System.currentTimeMillis()
+        val all = raw.filter { if (it.name.endsWith(".part")) { if (now - it.lastModified() > 60_000) it.delete(); false } else true }.sortedBy { it.lastModified() }
         var size = all.sumOf { it.length() }
+        var pruned = false
         for (f in all) {
             if (size <= limit) break
             if (f.nameWithoutExtension == not) continue
             size -= f.length()
-            f.delete()
+            if (f.delete()) { _names?.remove(f.nameWithoutExtension); pruned = true }
         }
+        val stale = (if (pruned) names else _names)?.keys?.removeIf { it != not && !has(it) } == true
+        if (pruned || stale) saveNames()
     }
 
-    fun clear() { dir.listFiles()?.forEach { it.delete() } }
+    fun clear() {
+        dir.listFiles()?.forEach { it.delete() }
+        _names?.clear()
+        Store.save("cached-songs.json") { emptyMap<String, Any>() }
+    }
 }

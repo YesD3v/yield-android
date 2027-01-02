@@ -7,7 +7,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -77,10 +79,12 @@ private class ArtistPage(val id: String, val name: String, val image: String?, v
     }
 }
 
+private val homePool = ThreadPoolExecutor(12, 12, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r -> Thread(r, "home").apply { isDaemon = true; priority = Thread.MIN_PRIORITY + 1 } }.apply { allowCoreThreadTimeOut(true) }
+
 /** Needed for a few seconds a day: read when Home is built, and let go of right after. */
 private class Artists {
     val pages = ConcurrentHashMap<String, ArtistPage>().apply { Store.load("home-artists.json").map.forEach { (k, v) -> put(k, ArtistPage.read(Json(v))) } }
-    private val credits = ConcurrentHashMap<String, List<ArtistRef>>().apply { Store.load("spotify-track-artists.json").map.forEach { (k, v) -> put(k, Json(v).list.map(ArtistRef::read)) } }
+    private val credits = Lru<String, List<ArtistRef>>(2000).apply { Store.load("spotify-track-artists.json").map.forEach { (k, v) -> put(k, Json(v).list.map(ArtistRef::read)) } }
     /** Pages fetched before this are asked for again. */
     private val fresh = ago(7)
 
@@ -90,20 +94,18 @@ private class Artists {
         val old = ago(30)
         val kept = pages.filterValues { it.fetched >= old }
         Store.save("home-artists.json") { kept.mapValues { it.value.json() } }
-        Store.save("spotify-track-artists.json") { credits.mapValues { c -> c.value.map { it.json() } } }
+        Store.save("spotify-track-artists.json") { credits.snapshot().mapValues { c -> c.value.map { it.json() } } }
     }
 
     /** Gets these, a few at a time. Ones that can't be had stay as they were. `yours`: with more of their songs than an artist's page has. */
     fun get(ids: List<String>, yours: Boolean) {
         val want = ids.filter { (pages[it]?.fetched ?: "") < fresh }
         if (want.isEmpty()) return
-        val pool = Executors.newFixedThreadPool(minOf(want.size, 12)) { Thread(it, "home").apply { priority = Thread.MIN_PRIORITY + 1 } }
         want.map { id ->
-            pool.submit {
+            homePool.submit {
                 try { pages[id] = if (id.startsWith("UC")) fromMusic(id, yours) else fromSpotify(id) } catch (e: Exception) { Store.log("home: artist $id: ${e.message}") }
             }
         }.forEach { it.get() }
-        pool.shutdown()
     }
 
     fun credits(song: String): List<ArtistRef> = credits[song] ?: try {
@@ -331,10 +333,8 @@ private class Builder(val heard: List<Listen>, val liked: List<Track>, val libra
         val seeds = ArrayList<ArtistRef>()
         val favourites = known.artists.entries.filter { it.value.points > 0 }.sortedByDescending { it.value.points }.take(24)
         // (All at once, so the ones below only have to be looked at.)
-        val pool = Executors.newFixedThreadPool(8)
         favourites.take(16).mapNotNull { (name, _) -> known.info.values.filter { it.spotifyId != null }.map { it to people(it).indexOfFirst { n -> n.lowercase() == name } }.filter { it.second >= 0 }.minByOrNull { it.second.coerceAtMost(1) }?.first?.spotifyId }
-            .distinct().map { id -> pool.submit { artists.credits(id) } }.forEach { runCatching { it.get() } }
-        pool.shutdown()
+            .distinct().map { id -> homePool.submit { artists.credits(id) } }.forEach { runCatching { it.get() } }
         for ((name, _) in favourites) {
             if (seeds.size >= 12) break
             fun place(s: Track) = people(s).indexOfFirst { it.lowercase() == name }

@@ -3,6 +3,7 @@
 
 package com.yesd3v.yieldmusic.data
 
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.thread
@@ -33,6 +34,8 @@ object Ai {
     const val AGAIN = 30
     /** Songs without a label that are remembered. */
     private const val KEPT = 6000
+    private const val NONE_KEPT = 8000
+    private const val SEEN_KEPT = 2000
 
     /** Who says that a song is made with AI. */
     enum class Says(val why: String) {
@@ -59,7 +62,7 @@ object Ai {
         /** The ones without a label, and the day they were asked for. (As numbers: there are many.) */
         val not = HashMap<Long, Int>()
         /** How many of those each artist and each album has. (Artists by their name as well: not every song knows their channel.) */
-        val none = HashMap<Long, Int>()
+        val none: HashMap<Long, Int> = LinkedHashMap()
         /** What somebody said isn't: songs, and channels of artists. */
         val fine = HashSet<String>()
         var artists: List<String> = emptyList()
@@ -78,6 +81,7 @@ object Ai {
             fun numbers(name: String, to: HashMap<Long, Int>) { for ((k, v) in j[name].map) { to[k.toULongOrNull()?.toLong() ?: continue] = (v as? Number)?.toInt() ?: continue } }
             numbers("not", not)
             numbers("none", none)
+            trimNone()
             j["fine"].list.mapNotNullTo(fine) { it.str }
             artists = j["artists"].list.mapNotNull { it.str }
             listed = j["listed"].int ?: 0
@@ -135,6 +139,13 @@ object Ai {
             return video !in made && not[hash(video)].let { it == null || today - it >= AGAIN }
         }
 
+        private fun trimNone() {
+            if (none.size <= NONE_KEPT) return
+            val iter = none.entries.iterator()
+            var drop = none.size - NONE_KEPT
+            while (drop-- > 0 && iter.hasNext()) { iter.next(); iter.remove() }
+        }
+
         /** Remembers an answer. True if there's something to hide or to mark now. */
         fun learn(t: Track, video: String, ai: Boolean, today: Int): Boolean {
             if (ai) {
@@ -143,9 +154,15 @@ object Ai {
                 if (made.put(video, m) == null) count(m)
                 return true
             }
-            if (not.size >= KEPT) { val old = not.values.sorted()[KEPT / 4]; not.values.removeAll { it <= old } }
+            if (not.size >= KEPT) not.entries.sortedBy { it.value }.take(KEPT / 4).forEach { not.remove(it.key) }
             // (Asked for again after a month, it isn't counted twice.)
-            if (not.put(hash(video), today) == null) for (a in listOfNotNull(t.artistId, t.albumId).map(::hash) + byName(t)) none.merge(a, 1, Int::plus)
+            if (not.put(hash(video), today) == null) {
+                for (a in listOfNotNull(t.artistId, t.albumId).map(::hash) + byName(t)) {
+                    val n = (none.remove(a) ?: 0) + 1
+                    none[a] = n
+                }
+                trimNone()
+            }
             return false
         }
     }
@@ -211,12 +228,14 @@ object Ai {
         return what
     }
     fun fine(what: String, isnt: Boolean) { lock.write { if (isnt) known.fine += what else known.fine -= what }; save(); found() }
-    private fun save() = Store.save(FILE) { lock.read { known.json() } }
+    private val dirty = AtomicBoolean(false)
+    @Volatile private var lastSaved = 0L
+    private fun save() { dirty.set(false); lastSaved = System.currentTimeMillis(); Store.save(FILE) { lock.read { known.json() } } }
 
     /** (For pictures: these are made with AI, whatever anybody says. It isn't kept.) */
     fun pretend(t: Track) {
         val v = video(t) ?: t.key
-        synchronized(line) { line.seen += v }
+        synchronized(line) { line.see(v) }
         lock.write { val m = Made(null, "", t.albumId); known.count(m); known.made[v] = m }
     }
 
@@ -229,7 +248,15 @@ object Ai {
         /** The newest first. */
         val waiting = ArrayList<Wait>()
         /** Asked for, or on the way, since Yield was started. */
-        val seen = HashSet<String>()
+        val seen: HashSet<String> = LinkedHashSet()
+        fun see(v: String) {
+            seen += v
+            if (seen.size > SEEN_KEPT) {
+                val active = waiting.mapTo(HashSet()) { it.video }
+                val it = seen.iterator()
+                while (seen.size > SEEN_KEPT && it.hasNext()) if (it.next() !in active) it.remove()
+            }
+        }
         /** When the last questions were, and whether they were for something that was looked for. */
         val asked = ArrayDeque<Pair<Long, Boolean>>()
         /** Whose songs are being asked about right now: what comes of it may save the next question. */
@@ -271,7 +298,7 @@ object Ai {
         synchronized(line) {
             // (What the artist's other songs answer isn't asked for, but it may be later: it isn't "seen".)
             if (v in line.seen || !line.open(lookedFor, clock) || !lock.read { known.asks(v, t, today) }) return
-            line.seen += v
+            line.see(v)
             line.waiting.add(0, Wait(v, t, lookedFor))
             if (line.waiting.size > 120) line.seen -= line.waiting.removeAt(line.waiting.size - 1).video
             if (line.atIt < 3) { line.atIt++; thread(isDaemon = true, name = "ai", priority = Thread.MIN_PRIORITY) { work() } }
@@ -284,10 +311,15 @@ object Ai {
     private fun work() {
         freshList()
         while (true) {
-            val w = synchronized(line) { lock.read { line.next(known, clock, today) }.also { if (it == null) line.atIt-- } } ?: break
+            var last = false
+            val w = synchronized(line) { lock.read { line.next(known, clock, today) }.also { if (it == null) { line.atIt--; last = line.atIt == 0 } } }
+            if (w == null) {
+                if (last && dirty.compareAndSet(true, false)) save()
+                break
+            }
             var trouble: Trouble? = null
             val ai = try { ask(w.video) } catch (e: Trouble) { trouble = e; null }
-            val new = ai != null && lock.write { known.learn(w.song, w.video, ai, today) }
+            val new = if (ai != null) lock.write { known.learn(w.song, w.video, ai, today).also { dirty.set(true) } } else false
             synchronized(line) {
                 line.landed(w)
                 val no = (trouble as? Trouble.Status)?.code
@@ -296,9 +328,9 @@ object Ai {
                 if (no == 403 || no == 429 || trouble is Trouble.Down) { line.seen -= w.video; line.giveUp() }
             }
             if (new) found()
+            if (dirty.get() && System.currentTimeMillis() - lastSaved > 30_000L && dirty.compareAndSet(true, false)) save()
             Thread.sleep(150)
         }
-        save()
     }
 
     /** Whether YouTube labels a video as made with AI. */
@@ -323,6 +355,7 @@ object Ai {
         lock.write {
             known.listed = today
             if (new.isNotEmpty() && new.size < 100_000 && new.all { it.length == 24 && it.startsWith("UC") }) known.relist(new)
+            dirty.set(true)
         }
         found()
     }
