@@ -74,7 +74,7 @@ private fun SoundSheet() = Drawer(Unit.takeIf { Sheet.sound }, { Sheet.sound = f
     var at by remember { mutableIntStateOf(0) }
     Segments(listOf(t("Speed and effects"), t("Equalizer")), at, Modifier.padding(horizontal = 16.dp).padding(top = 4.dp)) { at = it }
     JustThis(8.dp)
-    AnimatedContent(at, transitionSpec = { ContentTransform(fadeIn(glide(260)), fadeOut(glide(140))) }, label = "sound") { if (it == 0) SoundRows(8.dp) else EqualizerPage(8.dp) }
+    AnimatedContent(at, transitionSpec = { ContentTransform(fadeIn(glide(260)), fadeOut(glide(140))) }, label = "sound") { if (it == 0) Column { SoundRows(8.dp); CrossfadeGroup(8.dp) } else EqualizerPage(8.dp) }
 }
 
 /** How the lyrics look, where they're from and when they show. */

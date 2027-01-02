@@ -185,6 +185,15 @@ fun SoundRows(side: androidx.compose.ui.unit.Dp = 16.dp) {
     }
 }
 
+/** Crossfade transitions: in Settings, and in the player's sound sheet. */
+@Composable
+fun CrossfadeGroup(side: androidx.compose.ui.unit.Dp = 16.dp) {
+    val s = Yield.set
+    Group("Transitions", side = side) {
+        SlideRow(Icons.CARRY, "Crossfade", "Blends the end of one song into the next", s.crossfade, 0.0, 12.0, 0.5, { if (it == 0.0) t("Off") else tf("{0} s", if (it % 1.0 == 0.0) it.toInt() else it) }) { v -> Yield.change { copy(crossfade = v) }; Play.refreshCrossfade() }
+    }
+}
+
 private fun LazyListScope.playback() {
     item(key = "this") { JustThis() }
     item(key = "sound") { SoundRows() }
@@ -195,12 +204,7 @@ private fun LazyListScope.playback() {
             Only(s.sameLoudness) { ChoiceRow(Icons.VOLUME, "Loudness level", "Quiet keeps the most punch. Loud is closest to how most songs are made", s.loudnessLevel, listOf("quiet" to "Quiet", "normal" to "Normal", "loud" to "Loud")) { Yield.change { copy(loudnessLevel = it) } } }
         }
     }
-    item(key = "fade") {
-        val s = Yield.set
-        Group("Transitions") {
-            SlideRow(Icons.CARRY, "Crossfade", "Blends the end of one song into the next", s.crossfade, 0.0, 12.0, 0.5, { if (it == 0.0) t("Off") else tf("{0} s", if (it % 1.0 == 0.0) it.toInt() else it) }) { v -> Yield.change { copy(crossfade = v) }; Play.refreshCrossfade() }
-        }
-    }
+    item(key = "fade") { CrossfadeGroup() }
     item(key = "out") {
         val c = LocalContext.current
         Group("Speakers and headphones") {
