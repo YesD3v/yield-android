@@ -372,7 +372,10 @@ object Engine {
             override fun onPlaybackStateChanged(state: Int) {
                 if (p !== player) return
                 if (state == Player.STATE_ENDED) listener.onEnded()
-                if (state == Player.STATE_READY && player.duration != C.TIME_UNSET) listener.onLength(player.duration / 1000.0)
+                if (state == Player.STATE_READY && player.duration != C.TIME_UNSET) {
+                    listener.onLength(player.duration / 1000.0)
+                    wakeFade()
+                }
                 listener.onState()
             }
             override fun onIsPlayingChanged(on: Boolean) {
@@ -383,7 +386,11 @@ object Engine {
                     asked = 0
                     Store.log("play: started in $startedIn ms")
                 }
+                if (on) wakeFade() else stopTick()
                 listener.onState()
+            }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (p === player) wakeFade()
             }
             override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) { if (p === player) listener.onState() }
             override fun onPlayerError(e: PlaybackException) {
@@ -476,46 +483,56 @@ object Engine {
         scheduleTick()
     }
 
-    private fun scheduleTick() {
+    private fun stopTick() {
         fadeTick?.let(main::removeCallbacks)
+        fadeTick = null
+    }
+
+    private fun wakeFade() {
+        if (standby != null && fadeSeconds > 0.0 && ready) scheduleTick(0L)
+    }
+
+    private fun scheduleTick(delayMs: Long = 50L) {
+        stopTick()
         val r = object : Runnable {
             override fun run() {
                 if (fadeTick !== this) return
-                tickFade()
-                if (fadeTick === this) main.postDelayed(this, 50L)
+                val nextDelay = tickFade()
+                if (fadeTick !== this) return
+                if (nextDelay >= 0L) main.postDelayed(this, nextDelay) else fadeTick = null
             }
         }
         fadeTick = r
-        main.postDelayed(r, 50L)
+        main.postDelayed(r, delayMs)
     }
 
-    private fun tickFade() {
-        val s = standby ?: return cancelFade()
-        if (fadeSeconds <= 0.0 || !ready) return cancelFade()
-        if (!player.isPlaying) { fadeLastNs = 0L; return }
+    private fun tickFade(): Long {
+        val s = standby ?: run { cancelFade(); return -1L }
+        if (fadeSeconds <= 0.0 || !ready) { cancelFade(); return -1L }
+        if (!player.isPlaying) { fadeLastNs = 0L; return -1L }
         if (!fading) {
             val dur = player.duration
             val pos = player.currentPosition
-            if (dur == C.TIME_UNSET || dur <= 0L) return
+            if (dur == C.TIME_UNSET || dur <= 0L) return -1L
             val fadeMs = (fadeSeconds * 1000.0).toLong()
-            if (dur < fadeMs * 2L) return cancelFade(keepGapless = true)
+            if (dur < fadeMs * 2L) { cancelFade(keepGapless = true); return -1L }
             val speed = player.playbackParameters.speed.coerceAtLeast(0.5f)
             val realLeftMs = ((dur - pos) / speed).toLong()
-            if (realLeftMs <= fadeMs) {
-                if (s.playerError != null) return cancelFade(keepGapless = true)
-                if (s.playbackState != Player.STATE_READY) {
-                    if (realLeftMs <= 1000L) cancelFade(keepGapless = true)
-                    return
-                }
-                if (realLeftMs <= 1000L) return cancelFade(keepGapless = true)
-                fading = true
-                fadeDurationMs = realLeftMs
-                fadeElapsedMs = 0L
-                fadeLastNs = SystemClock.elapsedRealtimeNanos()
-                s.volume = 0f
-                s.playWhenReady = true
+            if (realLeftMs > fadeMs + 300L) return (realLeftMs - fadeMs - 250L).coerceAtLeast(50L)
+            if (realLeftMs > fadeMs) return 50L
+            if (s.playerError != null) { cancelFade(keepGapless = true); return -1L }
+            if (s.playbackState != Player.STATE_READY) {
+                if (realLeftMs <= 1000L) { cancelFade(keepGapless = true); return -1L }
+                return 50L
             }
-            return
+            if (realLeftMs <= 1000L) { cancelFade(keepGapless = true); return -1L }
+            fading = true
+            fadeDurationMs = realLeftMs
+            fadeElapsedMs = 0L
+            fadeLastNs = SystemClock.elapsedRealtimeNanos()
+            s.volume = 0f
+            s.playWhenReady = true
+            return 50L
         }
         val nowNs = SystemClock.elapsedRealtimeNanos()
         if (fadeLastNs != 0L) fadeElapsedMs += ((nowNs - fadeLastNs) / 1_000_000L).coerceIn(0L, 500L)
@@ -524,12 +541,12 @@ object Engine {
         val theta = p * (Math.PI / 2.0)
         player.volume = kotlin.math.cos(theta).toFloat()
         s.volume = kotlin.math.sin(theta).toFloat()
-        if (p >= 1.0) finishFade()
+        if (p >= 1.0) { finishFade(); return -1L }
+        return 50L
     }
 
     private fun finishFade() {
-        fadeTick?.let(main::removeCallbacks)
-        fadeTick = null
+        stopTick()
         val old = player
         val oldFx = effects
         val oldTap = tap
@@ -568,8 +585,7 @@ object Engine {
     }
 
     fun cancelFade(keepGapless: Boolean = false) {
-        fadeTick?.let(main::removeCallbacks)
-        fadeTick = null
+        stopTick()
         val saved = standbyTrack
         fading = false
         fadeElapsedMs = 0L
@@ -582,9 +598,17 @@ object Engine {
         if (ready) forget()
     }
 
+    fun releaseStandby() {
+        cancelFade()
+        standby?.release()
+        standby = null
+        standbyEffects = null
+        standbyTap = null
+    }
+
     fun pauseFade(paused: Boolean) {
         if (!fading) return
-        if (paused) fadeLastNs = 0L
+        if (paused) { fadeLastNs = 0L; stopTick() } else wakeFade()
         standby?.playWhenReady = !paused
     }
 
@@ -596,13 +620,16 @@ object Engine {
     /** What played before this song is let go of (after the next one took over by itself). */
     fun tidy() { if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex); forget() }
 
-    fun stop() { cancelFade(); player.stop(); player.clearMediaItems(); songs.clear() }
+    fun stop() { releaseStandby(); player.stop(); player.clearMediaItems(); songs.clear() }
 
     fun setFx(fx: Fx) {
         effects.fx = fx
         val p = PlaybackParameters(fx.speed.toFloat(), fx.pitch.toFloat())
         Heard.speed = p.speed
-        if (player.playbackParameters != p) player.playbackParameters = p
+        if (player.playbackParameters != p) {
+            player.playbackParameters = p
+            wakeFade()
+        }
     }
 
     private var said = -1L

@@ -221,7 +221,7 @@ object Play : Engine.Listener {
         nextJob = Yield.later(1200) {
             if (canFade) Engine.prepareFade(n, fade, fxFor(n), lufsFor(n))
             else {
-                Engine.cancelFade()
+                if (fade <= 0.0) Engine.releaseStandby() else Engine.cancelFade()
                 if (repeat == Repeat.One) Engine.next(c) else Engine.next(peek())
             }
             (coming(4).map { it.song }.asReversed() + listOfNotNull(c)).forEach { Ai.look(it, false) }
@@ -231,7 +231,10 @@ object Play : Engine.Listener {
 
     fun refreshCrossfade() {
         if (!Engine.ready || !loaded) return
-        if (Yield.set.crossfade <= 0.0) Engine.cancelFade(keepGapless = true)
+        if (Yield.set.crossfade <= 0.0) {
+            Engine.cancelFade(keepGapless = true)
+            Engine.releaseStandby()
+        }
         next()
     }
     private var nextJob: Job? = null
