@@ -49,11 +49,11 @@ object Carry {
 
     /** The settings that go along. (What isn't here belongs to the phone, or only remembers something.) Lists of one's own grow, the others are replaced. */
     val TAKEN = listOf("Look", "PlayLook", "PhoneButtons", "LookColorMode", "LookColor", "LightMode", "Language", "BackdropTint", "BackdropBrightness", "BackdropMode", "BackdropColor1", "BackdropColor2", "BackdropMotion", "HomeVisual", "PlayingMark", "ThemeId",
-        "AudioQuality", "SameLoudness", "LoudnessLevel", "PauseOnUnplug", "Lossless", "Speed", "Semitones", "PitchFollows", "Reverb", "Room", "Orbit", "OrbitSeconds", "EqEnabled", "EqGains",
+        "AudioQuality", "SameLoudness", "LoudnessLevel", "PauseOnUnplug", "Crossfade", "Lossless", "Speed", "Semitones", "PitchFollows", "Reverb", "Room", "Orbit", "OrbitSeconds", "EqEnabled", "EqGains",
         "CinemaLyrics", "TranslateLyrics", "TranslateTo", "LyricsFirst", "CinemaBarHides", "PhoneBarSeconds", "PhoneCover", "LibraryList", "PhoneLibraryOrder", "LibrarySections", "LibrarySectionOrder", "Taste", "HotList",
         "MixDots", "MixDynamic", "MixNames", "ListDots", "ListDynamic", "ListNames", "GenreDots", "GenreIcons", "GenreNames", "GenreDynamic", "ServiceCorner", "DoubleClick", "DownloadLyrics", "ImportCheck", "NewMusic", "NewMusicFrom", "ShowStats")
     val GROWING = listOf("OwnThemes", "EqOwn", "RecentSearches")
-    private val RANGES = mapOf("BackdropTint" to 0.0..100.0, "BackdropBrightness" to 0.0..100.0, "Speed" to 0.5..2.0, "Semitones" to -12.0..12.0, "Reverb" to 0.0..100.0, "OrbitSeconds" to 3.0..30.0, "PhoneBarSeconds" to 1.0..15.0, "PhoneCover" to 50.0..100.0)
+    private val RANGES = mapOf("BackdropTint" to 0.0..100.0, "BackdropBrightness" to 0.0..100.0, "Crossfade" to 0.0..12.0, "Speed" to 0.5..2.0, "Semitones" to -12.0..12.0, "Reverb" to 0.0..100.0, "OrbitSeconds" to 3.0..30.0, "PhoneBarSeconds" to 1.0..15.0, "PhoneCover" to 50.0..100.0)
 
     fun me() = Nearby.Who(runCatching { android.provider.Settings.Global.getString(Yield.context.contentResolver, "device_name") }.getOrNull()?.ifBlank { null } ?: Build.MODEL ?: "Yield", "android")
 

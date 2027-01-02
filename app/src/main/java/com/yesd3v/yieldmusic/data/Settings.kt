@@ -76,7 +76,7 @@ data class Settings(
     val look: String = "glass", val lookColorMode: String = "cover", val lookColor: String = "#DFF5CB", val lightMode: String = "dark", val language: String = "windows",
     val backdropTint: Double = 50.0, val backdropBrightness: Double = 50.0, val homeVisual: String = "wave", /** What stands next to the playing song in lists. */ val playingMark: String = "wave",
     // the sound
-    val audioQuality: String = "high", val sound: Sound = Sound(), val sameLoudness: Boolean = false, val loudnessLevel: String = "normal", val pauseOnUnplug: Boolean = true,
+    val audioQuality: String = "high", val sound: Sound = Sound(), val sameLoudness: Boolean = false, val loudnessLevel: String = "normal", val pauseOnUnplug: Boolean = true, val crossfade: Double = 0.0,
     // lyrics
     val lyrics: LyricsLook = LyricsLook(), val translateLyrics: Boolean = false, val translateTo: String = "en", val lyricsFirst: String = "auto", /** Whether the player's buttons go while you read. */ val barHides: Boolean = true, val barSeconds: Double = 4.0,
     /** How big the cover is in the player, in percent of the most there's room for. */ val coverSize: Double = 100.0,
@@ -109,7 +109,7 @@ data class Settings(
     fun json(): Map<String, Any?> = LinkedHashMap(rest).apply {
         putAll(sound.json())
         putAll(obj("Look" to look, "LookColorMode" to lookColorMode, "LookColor" to lookColor, "LightMode" to lightMode, "Language" to language, "BackdropTint" to backdropTint, "BackdropBrightness" to backdropBrightness,
-            "HomeVisual" to homeVisual, "PlayingMark" to playingMark, "AudioQuality" to audioQuality, "SameLoudness" to sameLoudness, "LoudnessLevel" to loudnessLevel, "PauseOnUnplug" to pauseOnUnplug,
+            "HomeVisual" to homeVisual, "PlayingMark" to playingMark, "AudioQuality" to audioQuality, "SameLoudness" to sameLoudness, "LoudnessLevel" to loudnessLevel, "PauseOnUnplug" to pauseOnUnplug, "Crossfade" to crossfade,
             "CinemaLyrics" to lyrics.json(), "TranslateLyrics" to translateLyrics, "TranslateTo" to translateTo, "LyricsFirst" to lyricsFirst, "CinemaBarHides" to barHides, "PhoneBarSeconds" to barSeconds, "PhoneCover" to coverSize,
             "RecentSearches" to recentSearches, "RecentTiles" to recentTiles.map { it.json() }, "SavedCollections" to collections.map { it.json() }, "PinnedLibrary" to pinned, "PinnedSongs" to pinnedSongs.map { it.json() }, "HiddenAlbums" to hidden,
             "PhoneLibraryOrder" to libraryOrder, "LibraryList" to libraryList, "LibrarySections" to librarySections, "LibrarySectionOrder" to libraryAll, "Taste" to taste.json(), "HotList" to hotList, "Welcomed" to welcomed,
@@ -136,7 +136,7 @@ data class Settings(
             val all = l("LibrarySectionOrder").filter { it in SECTIONS }.let { it + SECTIONS.filter { x -> x !in it } }
             return Settings(
                 s("Look", d.look), s("LookColorMode", d.lookColorMode), s("LookColor", d.lookColor), s("LightMode", d.lightMode), s("Language", d.language), n("BackdropTint", 50.0), n("BackdropBrightness", 50.0),
-                s("HomeVisual", d.homeVisual).let { if (it == "circle") "wave" else it }, s("PlayingMark", d.playingMark), s("AudioQuality", d.audioQuality), Sound.read(j), b("SameLoudness", false), s("LoudnessLevel", d.loudnessLevel), b("PauseOnUnplug", true),
+                s("HomeVisual", d.homeVisual).let { if (it == "circle") "wave" else it }, s("PlayingMark", d.playingMark), s("AudioQuality", d.audioQuality), Sound.read(j), b("SameLoudness", false), s("LoudnessLevel", d.loudnessLevel), b("PauseOnUnplug", true), n("Crossfade", 0.0).coerceIn(0.0, 12.0),
                 LyricsLook.read(j["CinemaLyrics"]), b("TranslateLyrics", false), s("TranslateTo", d.translateTo), s("LyricsFirst", d.lyricsFirst), b("CinemaBarHides", true), n("PhoneBarSeconds", d.barSeconds), n("PhoneCover", 100.0),
                 l("RecentSearches"), j["RecentTiles"].list.map(Tile::read), j["SavedCollections"].list.map(Collection::read), l("PinnedLibrary"), Track.list(j["PinnedSongs"]), l("HiddenAlbums"), s("PhoneLibraryOrder", d.libraryOrder), b("LibraryList", false),
                 if (j["LibrarySections"].isNull) d.librarySections else l("LibrarySections"), all, Taste.read(j["Taste"]), j["HotList"].str, b("Welcomed", false),

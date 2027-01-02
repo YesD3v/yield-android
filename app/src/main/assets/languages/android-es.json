@@ -169,5 +169,8 @@
   "{0} minutes": "{0} minutos",
   "{0} of {1} songs": "{0} de {1} canciones",
   "{0}: drag a band up or down, tap it twice to set it back to 0": "{0}: arrastra una banda arriba o abajo, dos toques para volver a 0",
-  "“{0}” won't be shown here. Tap to undo": "“{0}” ya no se mostrará aquí. Toca para deshacer"
+  "“{0}” won't be shown here. Tap to undo": "“{0}” ya no se mostrará aquí. Toca para deshacer",
+  "Blends the end of one song into the next": "Mezcla el final de una canción con la siguiente",
+  "Crossfade": "Fundido cruzado",
+  "Transitions": "Transiciones"
 }

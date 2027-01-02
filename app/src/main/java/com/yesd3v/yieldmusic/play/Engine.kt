@@ -207,7 +207,10 @@ object Heard {
 }
 
 @UnstableApi
-private class Tap(sink: AudioSink) : ForwardingAudioSink(sink) {
+private class TapGate(@Volatile var active: Boolean = true)
+
+@UnstableApi
+private class Tap(sink: AudioSink, private val gate: TapGate) : ForwardingAudioSink(sink) {
     private var channels = 2
     private var encoding = C.ENCODING_PCM_16BIT
     private var rate = 48000
@@ -218,11 +221,11 @@ private class Tap(sink: AudioSink) : ForwardingAudioSink(sink) {
         super.configure(c)
     }
     override fun handleBuffer(b: ByteBuffer, us: Long, n: Int): Boolean {
-        if (us != last) { last = us; Heard.write(b, us, channels, encoding, rate) } // (one that wasn't taken whole comes again)
+        if (gate.active && us != last) { last = us; Heard.write(b, us, channels, encoding, rate) } // (one that wasn't taken whole comes again)
         return super.handleBuffer(b, us, n)
     }
-    override fun getCurrentPositionUs(ended: Boolean) = super.getCurrentPositionUs(ended).also { if (it != AudioSink.CURRENT_POSITION_NOT_SET) Heard.clock(it) }
-    override fun flush() { last = Long.MIN_VALUE; Heard.reset(); super.flush() }
+    override fun getCurrentPositionUs(ended: Boolean) = super.getCurrentPositionUs(ended).also { if (gate.active && it != AudioSink.CURRENT_POSITION_NOT_SET) Heard.clock(it) }
+    override fun flush() { last = Long.MIN_VALUE; if (gate.active) Heard.reset(); super.flush() }
 }
 
 /** A song's bytes: from its file, or from the one that's still filling. */
@@ -299,9 +302,24 @@ object Engine {
     val songs = ConcurrentHashMap<String, Track>()
     private val numbers = AtomicLong()
     private val main = Handler(Looper.getMainLooper())
+    private val ATTRS = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+    private var appContext: Context? = null
+    private var handleNoisy = true
     lateinit var player: ExoPlayer
         private set
-    val effects = Effects()
+    var effects = Effects()
+        private set
+    private var tap: TapGate? = null
+    private var standby: ExoPlayer? = null
+    private var standbyEffects: Effects? = null
+    private var standbyTap: TapGate? = null
+    private var standbyTrack: Track? = null
+    private var fadeSeconds = 0.0
+    private var fadeDurationMs = 0L
+    private var fadeElapsedMs = 0L
+    private var fadeLastNs = 0L
+    private var fading = false
+    private var fadeTick: Runnable? = null
     /** When the song that's starting was asked for: how quick it was is in the log. */
     private var asked = 0L
     @Volatile var startedIn = 0L
@@ -319,10 +337,9 @@ object Engine {
 
     val ready get() = ::player.isInitialized
 
-    fun open(context: Context) {
-        if (ready) return
+    private fun buildPlayer(context: Context, fx: Effects, gate: TapGate, focus: Boolean): ExoPlayer {
         val renderers = object : DefaultRenderersFactory(context) {
-            override fun buildAudioSink(c: Context, float: Boolean, params: Boolean): AudioSink = Tap(DefaultAudioSink.Builder(c).setAudioProcessorChain(effects).setEnableFloatOutput(false).build())
+            override fun buildAudioSink(c: Context, float: Boolean, params: Boolean): AudioSink = Tap(DefaultAudioSink.Builder(c).setAudioProcessorChain(fx).setEnableFloatOutput(false).build(), gate)
             // It's music: nothing else is ever drawn or shown.
             override fun buildVideoRenderers(c: Context, m: Int, s: androidx.media3.exoplayer.mediacodec.MediaCodecSelector, f: Boolean, h: Handler, l: androidx.media3.exoplayer.video.VideoRendererEventListener, t: Long, out: ArrayList<Renderer>) {}
             override fun buildTextRenderers(c: Context, o: androidx.media3.exoplayer.text.TextOutput, l: Looper, m: Int, out: ArrayList<Renderer>) {}
@@ -333,39 +350,67 @@ object Engine {
         val own = ExtractorsFactory { arrayOf<Extractor>(MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED), FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED), Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED)) }
         val any = DefaultExtractorsFactory()
         val factory = ExtractorsFactory { own.createExtractors() + any.createExtractors() }
-        player = ExoPlayer.Builder(context, renderers)
+        return ExoPlayer.Builder(context, renderers)
             .setMediaSourceFactory(ProgressiveMediaSource.Factory({ SongSource(context) }, factory).setLoadErrorHandlingPolicy(object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
                 // Fetching a song tries again by itself where that makes sense. What comes out of it is final: waiting here would only hold up the queue.
                 override fun getRetryDelayMsFor(i: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo) = if (generateSequence<Throwable>(i.exception) { it.cause }.any { it is Trouble && it !is Trouble.Down }) C.TIME_UNSET else super.getRetryDelayMsFor(i)
                 override fun getMinimumLoadableRetryCount(type: Int) = 1
             }))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 40_000, 120, 900).setPrioritizeTimeOverSizeThresholds(true).build())
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
-            .setHandleAudioBecomingNoisy(true)
+            .setAudioAttributes(ATTRS, focus)
+            .setHandleAudioBecomingNoisy(focus && handleNoisy)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekParameters(SeekParameters.EXACT)
             .build()
-        player.addListener(object : Player.Listener {
+    }
+
+    private fun attach(p: ExoPlayer) {
+        p.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) listener.onNext()
+                if (p === player && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) listener.onNext()
             }
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) listener.onEnded()
-                if (state == Player.STATE_READY && player.duration != C.TIME_UNSET) listener.onLength(player.duration / 1000.0)
+                if (p !== player) return
+                if (state == Player.STATE_ENDED) {
+                    // The fade timer can trail the last tick; let the incoming song take over instead of replaying it from the start.
+                    if (fading && standby != null) { finishFade(); return }
+                    listener.onEnded()
+                }
+                if (state == Player.STATE_READY && player.duration != C.TIME_UNSET) {
+                    listener.onLength(player.duration / 1000.0)
+                    wakeFade()
+                }
                 listener.onState()
             }
             override fun onIsPlayingChanged(on: Boolean) {
+                if (p !== player) return
                 Heard.on = on
                 if (on && asked > 0) {
                     startedIn = SystemClock.elapsedRealtime() - asked
                     asked = 0
                     Store.log("play: started in $startedIn ms")
                 }
+                if (on) wakeFade() else if (fading && player.playbackState == Player.STATE_ENDED && standby != null) finishFade() else stopTick()
                 listener.onState()
             }
-            override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) = listener.onState()
-            override fun onPlayerError(e: PlaybackException) = listener.onTrouble(generateSequence<Throwable>(e) { it.cause }.last())
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (p === player) wakeFade()
+            }
+            override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) { if (p === player) listener.onState() }
+            override fun onPlayerError(e: PlaybackException) {
+                if (p === player) listener.onTrouble(generateSequence<Throwable>(e) { it.cause }.last())
+                else if (p === standby) cancelFade(keepGapless = true)
+            }
         })
+    }
+
+    fun open(context: Context) {
+        if (ready) return
+        appContext = context.applicationContext
+        val gate = TapGate(active = true)
+        tap = gate
+        player = buildPlayer(context, effects, gate, focus = true)
+        attach(player)
     }
 
     private fun item(t: Track): MediaItem {
@@ -376,12 +421,15 @@ object Engine {
     }
 
     private fun forget() {
-        val here = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
+        val here = HashSet<String>()
+        for (i in 0 until player.mediaItemCount) here += player.getMediaItemAt(i).mediaId
+        standby?.let { s -> for (i in 0 until s.mediaItemCount) here += s.getMediaItemAt(i).mediaId }
         songs.keys.retainAll(here)
     }
 
     /** Plays this song now. If it's the one that's ready to come next, it starts at once. */
     fun play(t: Track, from: Double, paused: Boolean) {
+        cancelFade()
         asked = if (paused) 0 else SystemClock.elapsedRealtime()
         val next = player.currentMediaItemIndex + 1
         if (from == 0.0 && next < player.mediaItemCount && songs[player.getMediaItemAt(next).mediaId]?.key == t.key && player.playerError == null) {
@@ -405,16 +453,187 @@ object Engine {
         forget()
     }
 
+    /** Prepares the next song on a standby player to blend in over [seconds]. */
+    fun prepareFade(t: Track?, seconds: Double, fx: Fx, lufs: Double?) {
+        if (!ready || t == null || seconds <= 0.0) { cancelFade(); return }
+        val existing = standby
+        if (existing != null && standbyTrack?.key == t.key && existing.playerError == null) {
+            fadeSeconds = seconds
+            standbyEffects?.fx = fx
+            standbyEffects?.lufs = lufs
+            val p = PlaybackParameters(fx.speed.toFloat(), fx.pitch.toFloat())
+            if (existing.playbackParameters != p) existing.playbackParameters = p
+            scheduleTick()
+            return
+        }
+        cancelFade()
+        // Clear any gapless item on the active player so it doesn't auto-advance before the crossfade swap.
+        val at = player.currentMediaItemIndex + 1
+        if (at < player.mediaItemCount) player.removeMediaItems(at, player.mediaItemCount)
+        val ctx = appContext ?: return
+        val sfx = standbyEffects ?: Effects().also { standbyEffects = it }
+        val stap = standbyTap ?: TapGate(active = false).also { standbyTap = it }
+        val s = standby ?: buildPlayer(ctx, sfx, stap, focus = false).also { standby = it; attach(it) }
+        sfx.fx = fx
+        sfx.lufs = lufs
+        s.playbackParameters = PlaybackParameters(fx.speed.toFloat(), fx.pitch.toFloat())
+        s.volume = 0f
+        s.setMediaItem(item(t), 0L)
+        s.prepare()
+        s.playWhenReady = false
+        standbyTrack = t
+        fadeSeconds = seconds
+        forget()
+        scheduleTick()
+    }
+
+    private fun stopTick() {
+        fadeTick?.let(main::removeCallbacks)
+        fadeTick = null
+    }
+
+    private fun wakeFade() {
+        if (standby != null && fadeSeconds > 0.0 && ready) scheduleTick(0L)
+    }
+
+    private fun scheduleTick(delayMs: Long = 50L) {
+        stopTick()
+        val r = object : Runnable {
+            override fun run() {
+                if (fadeTick !== this) return
+                val nextDelay = tickFade()
+                if (fadeTick !== this) return
+                if (nextDelay >= 0L) main.postDelayed(this, nextDelay) else fadeTick = null
+            }
+        }
+        fadeTick = r
+        main.postDelayed(r, delayMs)
+    }
+
+    private fun tickFade(): Long {
+        val s = standby ?: run { cancelFade(); return -1L }
+        if (fadeSeconds <= 0.0 || !ready) { cancelFade(); return -1L }
+        if (!player.isPlaying) { fadeLastNs = 0L; return -1L }
+        if (!fading) {
+            val dur = player.duration
+            val pos = player.currentPosition
+            if (dur == C.TIME_UNSET || dur <= 0L) return -1L
+            val fadeMs = (fadeSeconds * 1000.0).toLong()
+            if (dur < fadeMs * 2L) { cancelFade(keepGapless = true); return -1L }
+            val speed = player.playbackParameters.speed.coerceAtLeast(0.5f)
+            val realLeftMs = ((dur - pos) / speed).toLong()
+            if (realLeftMs > fadeMs + 300L) return (realLeftMs - fadeMs - 250L).coerceAtLeast(50L)
+            if (realLeftMs > fadeMs) return 50L
+            if (s.playerError != null) { cancelFade(keepGapless = true); return -1L }
+            if (s.playbackState != Player.STATE_READY) {
+                if (realLeftMs <= 1000L) { cancelFade(keepGapless = true); return -1L }
+                return 50L
+            }
+            if (realLeftMs <= 1000L) { cancelFade(keepGapless = true); return -1L }
+            fading = true
+            fadeDurationMs = realLeftMs
+            fadeElapsedMs = 0L
+            fadeLastNs = SystemClock.elapsedRealtimeNanos()
+            s.volume = 0f
+            s.playWhenReady = true
+            return 50L
+        }
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        if (fadeLastNs != 0L) fadeElapsedMs += ((nowNs - fadeLastNs) / 1_000_000L).coerceAtLeast(0L)
+        fadeLastNs = nowNs
+        val p = (fadeElapsedMs.toDouble() / fadeDurationMs.coerceAtLeast(1L)).coerceIn(0.0, 1.0)
+        val theta = p * (Math.PI / 2.0)
+        player.volume = kotlin.math.cos(theta).toFloat()
+        s.volume = kotlin.math.sin(theta).toFloat()
+        if (p >= 1.0) { finishFade(); return -1L }
+        return 50L
+    }
+
+    private fun finishFade() {
+        stopTick()
+        val old = player
+        val oldFx = effects
+        val oldTap = tap
+        val nextP = standby ?: return
+        val nextFx = standbyEffects ?: return
+        val nextTap = standbyTap
+        fading = false
+        fadeElapsedMs = 0L
+        fadeLastNs = 0L
+        fadeSeconds = 0.0
+        standbyTrack = null
+        // Swap active and standby players so the incoming stream becomes primary.
+        player = nextP
+        effects = nextFx
+        tap = nextTap
+        standby = old
+        standbyEffects = oldFx
+        standbyTap = oldTap
+        oldTap?.active = false
+        nextTap?.active = true
+        old.setHandleAudioBecomingNoisy(false)
+        old.setAudioAttributes(ATTRS, false)
+        nextP.setAudioAttributes(ATTRS, true)
+        nextP.setHandleAudioBecomingNoisy(handleNoisy)
+        nextP.volume = 1f
+        old.volume = 1f
+        old.pause()
+        old.stop()
+        old.clearMediaItems()
+        said = -1L
+        shown = nextP.currentPosition / 1000.0
+        shownAt = SystemClock.elapsedRealtimeNanos()
+        forget()
+        PlaybackService.swap()
+        listener.onNext()
+    }
+
+    fun cancelFade(keepGapless: Boolean = false) {
+        stopTick()
+        val saved = standbyTrack
+        fading = false
+        fadeElapsedMs = 0L
+        fadeLastNs = 0L
+        fadeSeconds = 0.0
+        standbyTrack = null
+        if (ready) player.volume = 1f
+        standby?.let { s -> s.pause(); s.stop(); s.clearMediaItems(); s.volume = 1f }
+        if (keepGapless && saved != null && ready && player.mediaItemCount > 0) next(saved)
+        if (ready) forget()
+    }
+
+    fun releaseStandby() {
+        cancelFade()
+        standby?.release()
+        standby = null
+        standbyEffects = null
+        standbyTap = null
+    }
+
+    fun pauseFade(paused: Boolean) {
+        if (!fading) return
+        if (paused) { fadeLastNs = 0L; stopTick() } else wakeFade()
+        standby?.playWhenReady = !paused
+    }
+
+    fun setHandleNoisy(on: Boolean) {
+        handleNoisy = on
+        if (ready) player.setHandleAudioBecomingNoisy(on)
+    }
+
     /** What played before this song is let go of (after the next one took over by itself). */
     fun tidy() { if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex); forget() }
 
-    fun stop() { player.stop(); player.clearMediaItems(); songs.clear() }
+    fun stop() { releaseStandby(); player.stop(); player.clearMediaItems(); songs.clear() }
 
     fun setFx(fx: Fx) {
         effects.fx = fx
         val p = PlaybackParameters(fx.speed.toFloat(), fx.pitch.toFloat())
         Heard.speed = p.speed
-        if (player.playbackParameters != p) player.playbackParameters = p
+        if (player.playbackParameters != p) {
+            player.playbackParameters = p
+            wakeFade()
+        }
     }
 
     private var said = -1L

@@ -169,5 +169,8 @@
   "{0} minutes": "{0} minutes",
   "{0} of {1} songs": "{0} titres sur {1}",
   "{0}: drag a band up or down, tap it twice to set it back to 0": "{0} : tirez une bande vers le haut ou le bas, deux appuis pour la remettre à 0",
-  "“{0}” won't be shown here. Tap to undo": "« {0} » ne sera plus affiché ici. Appuyez pour annuler"
+  "“{0}” won't be shown here. Tap to undo": "« {0} » ne sera plus affiché ici. Appuyez pour annuler",
+  "Blends the end of one song into the next": "Enchaîne la fin d'un titre avec le suivant",
+  "Crossfade": "Fondu enchaîné",
+  "Transitions": "Transitions"
 }
