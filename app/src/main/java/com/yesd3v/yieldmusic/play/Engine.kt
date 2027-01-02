@@ -371,7 +371,11 @@ object Engine {
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (p !== player) return
-                if (state == Player.STATE_ENDED) listener.onEnded()
+                if (state == Player.STATE_ENDED) {
+                    // The fade timer can trail the last tick; let the incoming song take over instead of replaying it from the start.
+                    if (fading && standby != null) { finishFade(); return }
+                    listener.onEnded()
+                }
                 if (state == Player.STATE_READY && player.duration != C.TIME_UNSET) {
                     listener.onLength(player.duration / 1000.0)
                     wakeFade()
@@ -386,7 +390,7 @@ object Engine {
                     asked = 0
                     Store.log("play: started in $startedIn ms")
                 }
-                if (on) wakeFade() else stopTick()
+                if (on) wakeFade() else if (fading && player.playbackState == Player.STATE_ENDED && standby != null) finishFade() else stopTick()
                 listener.onState()
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -535,7 +539,7 @@ object Engine {
             return 50L
         }
         val nowNs = SystemClock.elapsedRealtimeNanos()
-        if (fadeLastNs != 0L) fadeElapsedMs += ((nowNs - fadeLastNs) / 1_000_000L).coerceIn(0L, 500L)
+        if (fadeLastNs != 0L) fadeElapsedMs += ((nowNs - fadeLastNs) / 1_000_000L).coerceAtLeast(0L)
         fadeLastNs = nowNs
         val p = (fadeElapsedMs.toDouble() / fadeDurationMs.coerceAtLeast(1L)).coerceIn(0.0, 1.0)
         val theta = p * (Math.PI / 2.0)
