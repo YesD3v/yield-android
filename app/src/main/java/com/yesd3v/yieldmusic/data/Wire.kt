@@ -34,6 +34,7 @@ class Wire(private val around: () -> Nearby.Around, peers: List<Peer>, private v
     private class Line(val socket: Socket, val rank: ByteArray, val say: LinkedBlockingQueue<ByteArray> = LinkedBlockingQueue(), val since: Long = System.nanoTime())
 
     @Volatile private var stopped = false
+    @Volatile private var quiet = false
     @Volatile private var peers = peers
     private val lock = ReentrantLock()
     private val bell = lock.newCondition()
@@ -60,6 +61,8 @@ class Wire(private val around: () -> Nearby.Around, peers: List<Peer>, private v
     fun setPeers(all: List<Peer>) { peers = all; lock.withLock { lines.filterKeys { k -> all.none { it.name == k } }.values.toList() }.forEach { it.socket.shut() }; nudge() }
     /** Looks for everybody again at once: the network is another one, or somebody opened the app. */
     fun nudge() = lock.withLock { rung++; bell.signalAll() }
+    /** Pauses discovery sweeps when backgrounded and idle, waking immediately when turned off. */
+    fun quiet(on: Boolean) = lock.withLock { if (quiet != on) { quiet = on; if (!on) rung++; bell.signalAll() } }
     fun say(to: String, v: Map<String, Any?>): Boolean { val l = lock.withLock { lines[to] } ?: return false; return l.say.offer(Json.write(v).encodeToByteArray()) }
 
     private fun missing() = lock.withLock { peers.filter { it.name !in lines } }
@@ -77,6 +80,8 @@ class Wire(private val around: () -> Nearby.Around, peers: List<Peer>, private v
         var round = 0
         var seen = lock.withLock { rung }
         while (!stopped) {
+            lock.withLock { while (quiet && !stopped) bell.await(); if (rung != seen) { seen = rung; round = 0 } }
+            if (stopped) break
             val missing = missing()
             if (missing.isNotEmpty()) {
                 val text = shout(false)
@@ -97,7 +102,7 @@ class Wire(private val around: () -> Nearby.Around, peers: List<Peer>, private v
             }
             round++
             val wait = listOf(1, 2, 4, 8, 15, 30).getOrElse(round) { 60 }
-            lock.withLock { var left = TimeUnit.SECONDS.toNanos(wait.toLong()); while (rung == seen && !stopped && left > 0) left = bell.awaitNanos(left); if (rung != seen) { seen = rung; round = 0 } }
+            lock.withLock { var left = TimeUnit.SECONDS.toNanos(wait.toLong()); while (rung == seen && !stopped && !quiet && left > 0) left = bell.awaitNanos(left); if (rung != seen) { seen = rung; round = 0 } }
         }
     }
 
@@ -109,7 +114,7 @@ class Wire(private val around: () -> Nearby.Around, peers: List<Peer>, private v
         val tags = j["t"].list.take(20).mapNotNull { t -> t.str?.let(Seal::bytes) }
         val peer = missing().firstOrNull { x -> val t = Seal.tag(x.pair, "here".encodeToByteArray(), n, byteArrayOf((at shr 8).toByte(), at.toByte())).copyOf(9); tags.any { MessageDigest.isEqual(it, t) } } ?: return
         // It can be called, or it's asked to call itself (a firewall may let nobody in there).
-        go("sync out") { if (!dial(peer, InetSocketAddress(from.address, at)) && j["answer"].bool != true) shout(true)?.let { b -> runCatching { ears?.send(DatagramPacket(b, b.size, from)) } } }
+        go("sync out") { if (!dial(peer, InetSocketAddress(from.address, at)) && j["answer"].bool != true) shout(true)?.let { b -> runCatching { val pkt = DatagramPacket(b, b.size, from); if (ears != null) ears.send(pkt) else DatagramSocket(InetSocketAddress(here.any, 0)).use { it.send(pkt) } } } }
     }
 
     /** Returns whether they're connected now, or somebody is at it. */

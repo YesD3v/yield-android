@@ -81,7 +81,7 @@ object Releases {
     fun unfollow(id: String) { artists = artists.filter { it.id != id }; save() }
 
     /** Every few hours. */
-    fun watch() { if (Yield.set.newMusic && !Yield.cutOff && daysSince(checked) > 8.0 / 24) check(false) }
+    fun watch() { if (Yield.inFront && Yield.set.newMusic && !Yield.cutOff && daysSince(checked) > 8.0 / 24) check(false) }
 
     fun check(asked: Boolean) {
         if (busy) return
